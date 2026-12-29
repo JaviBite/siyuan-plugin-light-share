@@ -12,21 +12,27 @@ const {
   Constants
 } = require("siyuan");
 
-const PLUGIN_NAME = "siyuan-static-share";
-const PLUGIN_VERSION = "1.0.0";
+const PLUGIN_NAME = "siyuan-light-share-views";
+const PLUGIN_VERSION = "1.7.0";
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const ASSET_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+// SiYuan asset names can contain spaces and non-ASCII characters.
+function assetName(src) {
+  if (!src.startsWith("assets/")) return "";
+  let name = src.slice(7).split(/[?#]/)[0];
+  try { name = decodeURIComponent(name); } catch (e) { /* literal percent sign */ }
+  return !name || name === "." || name === ".." || /[\\/\x00-\x1f?#]/.test(name) ? "" : name;
+}
 // 进度浮层兜底时长：超过这个时间仍未完成，强制给出可关闭的错误浮层
 const PROGRESS_HARD_TIMEOUT = 180000;
-// 远程直传单次请求超时
+// 远程直传单次Request timed out
 const REMOTE_TIMEOUT = 60000;
 // 桌面端可用 Node crypto 生成七牛签名；浏览器端回退 WebCrypto
 let nodeCrypto = null;
 try { nodeCrypto = require("crypto"); } catch (e) { /* 非 Electron 环境 */ }
 
 // 静态页样式与骨架来自 design/ 目录，已内联以免运行时依赖插件目录内的文件读取
-const PAGE_CSS = "/* ==========================================================================\n   思源笔记 · 静态分享页设计令牌 v1.1「杂志排版式 Editorial / Magazine」\n   --------------------------------------------------------------------------\n   方向：高对比黑白灰基底 + 单一编辑强调色（靛蓝）+ 大字号衬线标题 +\n         首字下沉 / 粗分割线 / 编辑式留白，强调图文层次与视觉冲击。\n   替换说明：本文件整体替换 v1.0「纸墨 Paper & Ink」，不做叠加。\n   --------------------------------------------------------------------------\n   依赖：无。不依赖思源内核 CSS、不依赖 /assets/ /stage/ /appearance/。\n   class 契约：全部沿用工程侧 index.js 生成逻辑中的 sy- 类名，未新增/改名。\n   新增 class：.sy-gate*（密码遮罩）、.sy-expired*（失效页），需工程侧在生成\n   HTML 时带上（详见 siyuan-share-components.md）。\n   --------------------------------------------------------------------------\n   对比度（脚本实算，非估算）：\n     正文 ink/paper 18.88:1 · muted/paper 8.88:1 · subtle/paper 6.03:1\n     强调 accent/paper 7.66:1 · 白字/accent 7.66:1\n     控件边界 border-control：浅色 paper 3.47 / surface 3.32 / sunken 3.04\n     深色 paper 3.71 / surface 3.44 / sunken 3.12（均 ≥3:1，满足 WCAG 1.4.11）\n   ========================================================================== */\n\n/* 0. 主题机制：默认跟随系统，手动切换锁定 data-theme */\n:root { color-scheme: light dark; }\n:root[data-theme=\"light\"] { color-scheme: light; }\n:root[data-theme=\"dark\"]  { color-scheme: dark; }\n\n/* 1. 颜色 · 语义层 */\n:root {\n  --sy-paper:        light-dark(#FFFFFF, #0E0E0F);\n  --sy-surface:      light-dark(#FAFAF8, #171719);\n  --sy-sunken:       light-dark(#F1F0ED, #202023);\n  --sy-overlay:      light-dark(rgba(17,17,17,.52), rgba(0,0,0,.70));\n\n  --sy-ink:          light-dark(#111111, #F5F5F3);      /* 18.88 / 17.68 */\n  --sy-ink-muted:    light-dark(#4A4A48, #B8B8B4);      /* 8.88  / 9.70  */\n  --sy-ink-subtle:   light-dark(#636360, #969692);      /* 6.03  / 6.50  */\n  --sy-ink-invert:   light-dark(#FFFFFF, #0E0E0F);\n\n  /* 装饰性分隔线（不受 WCAG 1.4.11 约束） */\n  --sy-border:        light-dark(#DEDDD9, #2E2E31);\n  --sy-border-strong: light-dark(#BFBEB9, #45454A);\n\n  /* 控件边界专用令牌，≥3:1（WCAG 1.4.11）\n     浅色 #8A8A85：paper 3.47 / surface 3.32 / sunken 3.04\n     深色 #6C6C74：paper 3.71 / surface 3.44 / sunken 3.12 */\n  --sy-border-control: light-dark(#8A8A85, #6C6C74);\n\n  /* 唯一彩色：编辑靛蓝 */\n  --sy-accent:        light-dark(#1B4DB1, #7EA8FF);     /* 7.66 / 8.21 */\n  --sy-accent-hover:  light-dark(#143B8C, #A4C0FF);\n  --sy-accent-soft:   light-dark(#EAF0FC, #16223B);\n  --sy-accent-border: light-dark(#C3D3F5, #2C3E63);\n\n  --sy-selection-bg:  light-dark(#D6E3FF, #26365C);\n  --sy-selection-ink: light-dark(#111111, #F5F5F3);\n\n  --sy-stripe:        light-dark(rgba(17,17,17,.025), rgba(245,245,243,.035));\n  --sy-stripe-strong: light-dark(rgba(17,17,17,.05), rgba(245,245,243,.06));\n\n  /* 代码高亮 token · 浅色（基于 --sy-sunken #F1F0ED） */\n  --sy-code-comment:  #6B6B66;   /* 4.62:1 */\n  --sy-code-keyword:  #9B2C7A;   /* 5.02:1 */\n  --sy-code-string:   #1E6E3C;   /* 4.83:1 */\n  --sy-code-number:   #135E9E;   /* 5.12:1 */\n  --sy-code-func:     #8A5200;   /* 5.07:1 */\n  --sy-code-tag:      #0E6636;   /* 6.31:1 */\n  --sy-code-attr:     #135E9E;\n  --sy-code-punct:    #636360;   /* 5.93:1 */\n  --sy-code-variable: #111111;\n  --sy-code-deleted:  #A12A1E;\n  --sy-code-inserted: #1E6E3C;\n}\n/* 代码高亮 token · 深色（基于 --sy-sunken #202023） */\n:root[data-theme=\"dark\"] {\n  --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n  --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n  --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n  --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) {\n    --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n    --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n    --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n    --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n  }\n}\n\n/* 语义提示框（Callout）· 6 种 */\n:root {\n  --sy-note-ink:    light-dark(#37506E, #A9C4E6); --sy-note-bg:     light-dark(#EDF1F6, #1A222D); --sy-note-border: light-dark(#CBD8E8, #2C3B4D);\n  --sy-info-ink:    light-dark(#1B4DB1, #93B8FF); --sy-info-bg:     light-dark(#EAF0FC, #151F35); --sy-info-border: light-dark(#C3D3F5, #2A3A5E);\n  --sy-tip-ink:     light-dark(#1C6650, #84D2B2); --sy-tip-bg:      light-dark(#E7F4EE, #12241C); --sy-tip-border:  light-dark(#BEDFD0, #244536);\n  --sy-success-ink: light-dark(#22632C, #92D69C); --sy-success-bg:  light-dark(#EAF4EB, #142415); --sy-success-border: light-dark(#C3DFC7, #28432A);\n  --sy-warning-ink: light-dark(#7A4B08, #E5B45E); --sy-warning-bg:  light-dark(#FBF2DF, #251D10); --sy-warning-border: light-dark(#EBD9AC, #45361C);\n  --sy-error-ink:   light-dark(#A12A1E, #F09A8C); --sy-error-bg:    light-dark(#FCEBE8, #271614); --sy-error-border: light-dark(#F0C9C1, #492723);\n}\n\n/* 2. 字体 —— 衬线标题 + 无衬线正文 + 等宽 */\n:root {\n  --sy-font-body: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\",\n                  \"Hiragino Sans GB\", \"Microsoft YaHei UI\", \"Microsoft YaHei\",\n                  \"Source Han Sans SC\", \"Noto Sans SC\", \"WenQuanYi Micro Hei\", sans-serif;\n  --sy-font-display: \"Source Han Serif SC\", \"Noto Serif SC\", \"Songti SC\",\n                     \"STSong\", \"SimSun\", Georgia, \"Times New Roman\", serif;\n  --sy-font-mono: \"JetBrains Mono\", \"Cascadia Mono\", \"SFMono-Regular\", Menlo,\n                  Consolas, \"Liberation Mono\", \"Sarasa Mono SC\",\n                  \"Source Han Mono SC\", \"Noto Sans Mono CJK SC\", monospace;\n\n  /* 杂志式：放大标题级差，形成视觉冲击 */\n  --sy-fs-3xs: 0.6875rem; --sy-fs-2xs: 0.75rem;  --sy-fs-xs: 0.8125rem;\n  --sy-fs-sm:  0.9375rem; --sy-fs-md:  1.0625rem; --sy-fs-lg:  1.25rem;\n  --sy-fs-xl:  1.5rem;    --sy-fs-2xl: 1.875rem;  --sy-fs-3xl: 2.375rem;\n  --sy-fs-4xl: 3rem;      --sy-fs-5xl: 3.75rem;\n\n  --sy-lh-body: 1.78; --sy-lh-tight: 1.15; --sy-lh-heading: 1.25;\n  --sy-lh-code: 1.6;  --sy-lh-caption: 1.5;\n\n  --sy-w-regular: 400; --sy-w-medium: 500; --sy-w-semibold: 600; --sy-w-bold: 700;\n  --sy-track-body: -0.003em; --sy-track-heading: -0.022em;\n  --sy-track-display: -0.03em; --sy-track-label: 0.14em;\n}\n\n/* 3. 间距（4px 基准） */\n:root {\n  --sy-sp-1: 4px;  --sy-sp-2: 8px;  --sy-sp-3: 12px; --sy-sp-4: 16px;\n  --sy-sp-5: 20px; --sy-sp-6: 24px; --sy-sp-8: 32px; --sy-sp-10: 40px;\n  --sy-sp-12: 48px; --sy-sp-16: 64px; --sy-sp-20: 80px; --sy-sp-24: 96px;\n  --sy-para-gap: var(--sy-sp-5); --sy-block-gap: var(--sy-sp-8);\n}\n\n/* 4. 圆角 / 阴影 / 层级 —— 近乎直角，锐利编辑感 */\n:root {\n  --sy-r-xs: 2px; --sy-r-sm: 3px; --sy-r-md: 4px; --sy-r-lg: 6px; --sy-r-full: 999px;\n  --sy-shadow-1: 0 1px 2px light-dark(rgba(17,17,17,.07), rgba(0,0,0,.40));\n  --sy-shadow-2: 0 6px 24px light-dark(rgba(17,17,17,.12), rgba(0,0,0,.52));\n  --sy-shadow-3: 0 16px 48px light-dark(rgba(17,17,17,.16), rgba(0,0,0,.60));\n  --sy-z-base: 0; --sy-z-raised: 10; --sy-z-sticky: 100; --sy-z-toc: 110;\n  --sy-z-drawer: 200; --sy-z-modal: 300; --sy-z-toast: 400; --sy-z-tooltip: 500;\n}\n\n/* 5. 布局 */\n:root {\n  --sy-page-max: 1240px; --sy-measure: 700px; --sy-measure-wide: 980px;\n  --sy-toc-w: 220px; --sy-gutter: var(--sy-sp-12);\n  --sy-header-h: 60px; --sy-header-h-sm: 52px;\n}\n\n/* 6. 动效 */\n:root {\n  --sy-dur-fast: 120ms; --sy-dur-base: 200ms; --sy-dur-slow: 320ms;\n  --sy-ease: cubic-bezier(.2, .6, .3, 1);\n}\n\n/* 7. 基础样式 */\n*, *::before, *::after { box-sizing: border-box; }\nhtml {\n  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth;\n  scroll-padding-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\nbody {\n  margin: 0; background: var(--sy-paper); color: var(--sy-ink);\n  font-family: var(--sy-font-body); font-size: var(--sy-fs-md);\n  line-height: var(--sy-lh-body); letter-spacing: var(--sy-track-body);\n  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  font-variant-numeric: oldstyle-nums proportional-nums; overflow-wrap: break-word;\n}\n::selection { background: var(--sy-selection-bg); color: var(--sy-selection-ink); }\n:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 3px; border-radius: var(--sy-r-xs); }\n.sy-code__body[tabindex], .sy-table-wrap[tabindex], .sy-math[tabindex] { scrollbar-width: thin; }\n.sy-skip {\n  position: absolute; left: -9999px; top: 0; z-index: var(--sy-z-tooltip);\n  padding: var(--sy-sp-2) var(--sy-sp-4); background: var(--sy-surface);\n  color: var(--sy-ink); border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm);\n}\n.sy-skip:focus { left: var(--sy-sp-4); top: var(--sy-sp-2); }\n\n/* 8. 排版 —— 杂志式核心 */\n.sy-doc { margin: 0; }\n.sy-doc > * + * { margin-top: var(--sy-para-gap); }\n\n/* 刊头：粗底边 + 大标题 + 宽字距元信息 */\n.sy-doc-head { border-bottom: 3px solid var(--sy-ink); padding-bottom: var(--sy-sp-8); margin-bottom: var(--sy-sp-12); }\n.sy-doc-head h1, .sy-doc h1 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); margin: 0; overflow-wrap: break-word;\n}\n.sy-doc-head h1 {\n  /* v1.4：正文字号收敛到 28px，避免杂志式大标题过于抢眼 */\n  font-size: 1.75rem; line-height: 1.32; letter-spacing: var(--sy-track-display);\n}\n.sy-doc-head__meta {\n  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sy-sp-2) var(--sy-sp-3);\n  margin-top: var(--sy-sp-5); font-size: var(--sy-fs-2xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-muted);\n}\n\n.sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4, .sy-doc h5, .sy-doc h6 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); line-height: var(--sy-lh-heading);\n  letter-spacing: var(--sy-track-heading); margin: 0;\n  scroll-margin-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\n.sy-doc h1 { font-size: 2rem; line-height: var(--sy-lh-tight); letter-spacing: var(--sy-track-display); }\n.sy-doc h2 { font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); }\n.sy-doc h3 { font-size: var(--sy-fs-2xl); }\n.sy-doc h4 { font-size: var(--sy-fs-xl); }\n.sy-doc h5 { font-size: var(--sy-fs-lg); }\n.sy-doc h6 { font-size: var(--sy-fs-md); color: var(--sy-ink-muted); }\n\n/* h2 上方编辑式粗短线，强化分栏感 */\n.sy-doc h2 { margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink); }\n.sy-doc h2 + * { margin-top: var(--sy-sp-4); }\n.sy-doc h3 { margin-top: var(--sy-sp-10); }\n.sy-doc h4 { margin-top: var(--sy-sp-8); }\n.sy-doc > h1:first-child { margin-top: 0; }\n.sy-doc p { margin: 0; }\n.sy-doc blockquote {\n  margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-3) var(--sy-sp-5);\n  border-left: 3px solid var(--sy-ink);\n  background: var(--sy-sunken);\n  color: var(--sy-ink-muted);\n}\n.sy-doc blockquote p { margin: 0; }\n.sy-doc blockquote p + p { margin-top: var(--sy-sp-2); }\n\n/* 首字下沉：杂志式标志手法 */\n.sy-doc > p:first-child::first-letter {\n  float: left; font-family: var(--sy-font-display); font-size: 3.4em;\n  line-height: .82; font-weight: var(--sy-w-bold); color: var(--sy-ink);\n  padding: .08em .10em 0 0;\n}\n\n.sy-doc a {\n  color: var(--sy-accent); text-decoration: underline; text-decoration-thickness: 1px;\n  text-underline-offset: 3px;\n  text-decoration-color: color-mix(in srgb, var(--sy-accent) 40%, transparent);\n  transition: color var(--sy-dur-fast) var(--sy-ease), text-decoration-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-doc a:hover { color: var(--sy-accent-hover); text-decoration-color: currentColor; }\n.sy-doc a[rel~=\"external\"]::after {\n  content: \"\\2197\"; display: inline-block; margin-left: 2px; font-size: .85em; vertical-align: 1px; opacity: .6;\n}\n.sy-doc ul, .sy-doc ol { margin: 0; padding-left: 1.7em; }\n.sy-doc li { margin: var(--sy-sp-1) 0; }\n.sy-doc li > ul, .sy-doc li > ol { margin-top: var(--sy-sp-1); }\n.sy-doc ul { list-style: disc; }\n.sy-doc ul ul { list-style: circle; }\n.sy-doc ol { list-style: decimal; }\n.sy-doc ul li::marker, .sy-doc ol li::marker { color: var(--sy-ink-subtle); }\n.sy-doc ol li::marker { font-variant-numeric: tabular-nums; }\n.sy-doc hr { border: 0; border-top: 1px solid var(--sy-border); margin: var(--sy-sp-12) 0; }\n.sy-doc strong { font-weight: var(--sy-w-bold); }\n.sy-doc em { font-style: normal; color: var(--sy-ink-muted); } /* 中文不用斜体 */\n.sy-doc mark { background: var(--sy-accent-soft); color: var(--sy-ink); padding: .08em .24em; border-radius: var(--sy-r-xs); }\n.sy-doc img { max-width: 100%; height: auto; display: block; border-radius: var(--sy-r-sm); background: var(--sy-sunken); }\n.sy-doc figure { margin: var(--sy-block-gap) 0; }\n.sy-doc figcaption {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-doc :not(pre) > code {\n  font-family: var(--sy-font-mono); font-size: .87em; padding: .12em .34em;\n  border-radius: var(--sy-r-xs); background: var(--sy-sunken); border: 1px solid var(--sy-border); color: var(--sy-ink);\n}\n\n/* 9.1 引用块：粗竖线 + 大引号 */\n.sy-quote {\n  position: relative; margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-2) 0 var(--sy-sp-2) var(--sy-sp-6);\n  border-left: 4px solid var(--sy-ink); color: var(--sy-ink-muted);\n}\n.sy-quote::before {\n  content: \"\\201C\"; position: absolute; left: var(--sy-sp-3); top: -6px;\n  font-family: var(--sy-font-display); font-size: 2.4em; line-height: 1; color: var(--sy-border-strong);\n}\n.sy-quote > *:first-child { margin-top: 0; }\n.sy-quote > *:last-child  { margin-bottom: 0; }\n.sy-quote cite, .sy-quote .sy-quote__src {\n  display: block; margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs);\n  font-style: normal; letter-spacing: var(--sy-track-label); color: var(--sy-ink-subtle);\n}\n\n/* 9.2 提示框 Callout */\n.sy-callout {\n  --_ink: var(--sy-ink); --_bg: var(--sy-sunken); --_bd: var(--sy-border);\n  display: flex; gap: var(--sy-sp-3); margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-4) var(--sy-sp-5);\n  border: 1px solid var(--_bd); border-left-width: 4px; border-radius: var(--sy-r-md);\n  background: var(--_bg); color: var(--sy-ink); font-size: var(--sy-fs-sm); line-height: 1.72;\n}\n.sy-callout__icon { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 3px; color: var(--_ink); }\n.sy-callout__img  { flex: 0 0 auto; max-width: 40px; height: auto; }\n.sy-callout__body, .sy-callout__content { min-width: 0; flex: 1 1 auto; }\n.sy-callout__body > *, .sy-callout__content > * { margin: 0; }\n.sy-callout__body > * + *, .sy-callout__content > * + * { margin-top: var(--sy-sp-2); }\n.sy-callout__title {\n  font-weight: var(--sy-w-bold); color: var(--_ink);\n  letter-spacing: var(--sy-track-label); margin-bottom: var(--sy-sp-1) !important;\n}\n.sy-callout--note    { --_ink: var(--sy-note-ink);    --_bg: var(--sy-note-bg);    --_bd: var(--sy-note-border); }\n.sy-callout--info    { --_ink: var(--sy-info-ink);    --_bg: var(--sy-info-bg);    --_bd: var(--sy-info-border); }\n.sy-callout--tip     { --_ink: var(--sy-tip-ink);     --_bg: var(--sy-tip-bg);     --_bd: var(--sy-tip-border); }\n.sy-callout--success { --_ink: var(--sy-success-ink); --_bg: var(--sy-success-bg); --_bd: var(--sy-success-border); }\n.sy-callout--warning { --_ink: var(--sy-warning-ink); --_bg: var(--sy-warning-bg); --_bd: var(--sy-warning-border); }\n.sy-callout--error   { --_ink: var(--sy-error-ink);   --_bg: var(--sy-error-bg);   --_bd: var(--sy-error-border); }\n\n/* 9.3 代码块 */\n.sy-code {\n  margin: var(--sy-block-gap) 0; border: 1px solid var(--sy-border);\n  border-radius: var(--sy-r-md); background: var(--sy-sunken); overflow: hidden;\n}\n.sy-code__head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--sy-sp-3);\n  padding: var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-4);\n  border-bottom: 1px solid var(--sy-border);\n  background: color-mix(in srgb, var(--sy-sunken) 65%, var(--sy-paper));\n}\n.sy-code__lang {\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-code__tools { display: flex; gap: var(--sy-sp-1); }\n.sy-code__btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  min-width: 28px; min-height: 28px; padding: 0 var(--sy-sp-2);\n  font: inherit; font-size: var(--sy-fs-3xs); color: var(--sy-ink-subtle);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-xs); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-code__btn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-code__btn[data-state=\"done\"] { color: var(--sy-success-ink); }\n.sy-code__btn svg { width: 13px; height: 13px; }\n.sy-code__body {\n  margin: 0; padding: var(--sy-sp-4); overflow-x: auto; overscroll-behavior-x: contain;\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-xs);\n  line-height: var(--sy-lh-code); tab-size: 2; color: var(--sy-ink);\n}\n.sy-code__body code { font: inherit; background: none; border: 0; padding: 0; }\n.sy-code--wrap .sy-code__body { white-space: pre-wrap; overflow-wrap: anywhere; }\n.sy-code--numbered .sy-code__body code { counter-reset: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line { display: block; counter-increment: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line::before {\n  content: counter(sy-ln); display: inline-block; width: 2.2em; margin-right: 1em;\n  text-align: right; color: var(--sy-ink-subtle); opacity: .6; user-select: none;\n}\n.hljs-comment, .hljs-quote { color: var(--sy-code-comment); font-style: normal; }\n.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--sy-code-keyword); }\n.hljs-string, .hljs-regexp, .hljs-addition { color: var(--sy-code-string); }\n.hljs-number, .hljs-symbol { color: var(--sy-code-number); }\n.hljs-title, .hljs-title.function_, .hljs-section { color: var(--sy-code-func); }\n.hljs-tag, .hljs-name { color: var(--sy-code-tag); }\n.hljs-attr, .hljs-attribute { color: var(--sy-code-attr); }\n.hljs-punctuation, .hljs-operator { color: var(--sy-code-punct); }\n.hljs-variable, .hljs-params { color: var(--sy-code-variable); }\n.hljs-deletion { color: var(--sy-code-deleted); }\n\n/* 9.4 表格 */\n.sy-table-wrap {\n  margin: var(--sy-block-gap) 0; overflow-x: auto; overscroll-behavior-x: contain;\n  border: 1px solid var(--sy-border); border-radius: var(--sy-r-md); background: var(--sy-surface);\n}\n.sy-doc table, .sy-table-wrap table { width: 100%; border-collapse: collapse; font-size: var(--sy-fs-xs); line-height: 1.6; }\n.sy-doc th, .sy-doc td, .sy-table-wrap th, .sy-table-wrap td {\n  padding: var(--sy-sp-2) var(--sy-sp-3); text-align: left;\n  border-bottom: 1px solid var(--sy-border); vertical-align: top;\n}\n.sy-doc thead th, .sy-table-wrap thead th {\n  background: var(--sy-sunken); font-weight: var(--sy-w-bold); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-ink-muted); white-space: nowrap; border-bottom: 2px solid var(--sy-ink);\n}\n.sy-doc tbody tr:nth-child(even), .sy-table-wrap tbody tr:nth-child(even) { background: var(--sy-stripe); }\n.sy-doc tbody tr:hover, .sy-table-wrap tbody tr:hover { background: var(--sy-stripe-strong); }\n.sy-doc tbody tr:last-child td, .sy-table-wrap tbody tr:last-child td { border-bottom: 0; }\n.sy-doc td[data-numeric=\"true\"], .sy-doc th[data-numeric=\"true\"],\n.sy-table-wrap td[data-numeric=\"true\"], .sy-table-wrap th[data-numeric=\"true\"] {\n  text-align: right; font-variant-numeric: tabular-nums;\n}\n\n/* 9.5 图片 / 兜底 */\n.sy-figure { margin: var(--sy-block-gap) 0; }\n.sy-figure img {\n  width: 100%; border: 1px solid var(--sy-border); border-radius: var(--sy-r-sm);\n  background: var(--sy-sunken); box-shadow: var(--sy-shadow-1);\n}\n.sy-figure--plain img { border: 0; box-shadow: none; }\n.sy-figure__cap {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-img-fallback {\n  display: flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: var(--sy-sp-2); min-height: 140px; padding: var(--sy-sp-6);\n  border: 1px dashed var(--sy-border-control); border-radius: var(--sy-r-md);\n  background: var(--sy-sunken); color: var(--sy-ink-subtle); font-size: var(--sy-fs-xs); text-align: center;\n}\n.sy-img-fallback svg { width: 28px; height: 28px; opacity: .55; }\n.sy-img-fallback__name { color: var(--sy-ink-muted); word-break: break-all; }\n\n/* 9.6 公式 */\n.sy-math {\n  margin: var(--sy-block-gap) 0; padding: var(--sy-sp-5) var(--sy-sp-4);\n  overflow-x: auto; overscroll-behavior-x: contain; text-align: center;\n  background: var(--sy-sunken); border: 1px solid var(--sy-border);\n  border-left: 4px solid var(--sy-accent); border-radius: var(--sy-r-md); font-size: var(--sy-fs-md);\n}\n.sy-math--inline { display: inline-block; margin: 0; padding: 0 .35em; border: 0; background: none; text-align: left; }\n.sy-math .katex-display { margin: 0; }\n.sy-math .katex { font-size: 1.05em; }\n\n/* 9.7 徽章 */\n.sy-badge {\n  display: inline-flex; align-items: center; gap: 4px; height: 22px;\n  padding: 0 var(--sy-sp-2); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-accent); background: var(--sy-accent-soft);\n  border: 1px solid var(--sy-accent-border); border-radius: var(--sy-r-full); white-space: nowrap;\n}\n.sy-badge--muted { color: var(--sy-ink-muted); background: var(--sy-sunken); border-color: var(--sy-border); }\n\n/* 9.8 内核结构适配后的组件：脚注 / 任务 / 块 */\n.sy-doc__block { margin: 0; }\n.sy-task { display: flex; align-items: flex-start; gap: var(--sy-sp-2); }\n.sy-task__box {\n  flex: 0 0 auto; width: 16px; height: 16px; margin-top: 4px;\n  display: inline-flex; align-items: center; justify-content: center;\n  border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-xs);\n  background: var(--sy-paper); color: transparent; font-size: 11px; line-height: 1;\n}\n.sy-task__box--checked { background: var(--sy-accent); border-color: var(--sy-accent); color: var(--sy-ink-invert); }\n.sy-task__box--checked::after { content: \"\\2713\"; }\n.sy-task:has(.sy-task__box--checked) > *:not(.sy-task__box) { color: var(--sy-ink-subtle); }\n.sy-footnotes {\n  margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-xs); color: var(--sy-ink-muted);\n}\n.sy-footnotes__hr { border: 0; border-top: 2px solid var(--sy-ink); margin: 0 0 var(--sy-sp-4); width: 48px; }\n.sy-footnotes__list { margin: 0; padding-left: 1.6em; }\n.sy-footnotes__list li { margin: var(--sy-sp-1) 0; }\n.sy-footnotes__ref {\n  font-size: .72em; vertical-align: super; color: var(--sy-accent); text-decoration: none; padding: 0 1px;\n}\n.sy-footnotes__ref:hover { text-decoration: underline; }\n\n/* 10. 页眉 / 布局 / 目录 / 页脚 */\n.sy-header {\n  position: sticky; top: 0; z-index: var(--sy-z-sticky); height: var(--sy-header-h);\n  display: flex; align-items: center;\n  background: color-mix(in srgb, var(--sy-paper) 88%, transparent);\n  backdrop-filter: saturate(160%) blur(12px); -webkit-backdrop-filter: saturate(160%) blur(12px);\n  border-bottom: 1px solid transparent;\n  transition: border-color var(--sy-dur-base) var(--sy-ease);\n}\n.sy-header[data-scrolled=\"true\"] { border-bottom-color: var(--sy-border); }\n.sy-header__inner {\n  width: 100%; max-width: var(--sy-page-max); margin: 0 auto;\n  padding: 0 var(--sy-gutter); display: flex; align-items: center; gap: var(--sy-sp-4);\n}\n.sy-header__actions { display: flex; align-items: center; gap: var(--sy-sp-1); margin-left: auto; }\n.sy-iconbtn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 36px; height: 36px; padding: 0; color: var(--sy-ink-muted);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-iconbtn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-iconbtn svg { width: 17px; height: 17px; }\n\n.sy-layout {\n  max-width: var(--sy-page-max); margin: 0 auto;\n  padding: var(--sy-sp-12) var(--sy-gutter) var(--sy-sp-24);\n  display: grid; grid-template-columns: minmax(0, 1fr) var(--sy-toc-w);\n  gap: var(--sy-sp-16); align-items: start;\n}\n/* DOM 顺序为「正文 → 目录」，必须显式指定列位，避免 Grid 自动填充导致目录抢正文列 */\n.sy-main { grid-column: 1; grid-row: 1; min-width: 0; max-width: var(--sy-measure); }\n.sy-toc  { grid-column: 2; grid-row: 1; }\n.sy-toc {\n  position: sticky; top: calc(var(--sy-header-h) + var(--sy-sp-6)); z-index: var(--sy-z-toc);\n  max-height: calc(100vh - var(--sy-header-h) - var(--sy-sp-12));\n  overflow-y: auto; overscroll-behavior: contain; font-size: var(--sy-fs-xs);\n  scrollbar-width: thin; border-top: 2px solid var(--sy-ink); padding-top: var(--sy-sp-3);\n}\n.sy-toc__title {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-toc__list { list-style: none; margin: 0; padding: 0; }\n.sy-toc__list li { margin: 0; }\n.sy-toc__link {\n  display: block; padding: 6px var(--sy-sp-2) 6px var(--sy-sp-3);\n  margin-left: calc(var(--sy-toc-indent, 0) * 12px);\n  color: var(--sy-ink-muted); text-decoration: none;\n  border-left: 2px solid var(--sy-border); line-height: 1.45; overflow-wrap: anywhere;\n  transition: color var(--sy-dur-fast) var(--sy-ease), border-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-toc__link:hover { color: var(--sy-ink); }\n.sy-toc__link[aria-current=\"true\"] { color: var(--sy-accent); border-left-color: var(--sy-accent); font-weight: var(--sy-w-bold); }\n.sy-footer {\n  max-width: var(--sy-measure); margin: var(--sy-sp-16) auto 0;\n  padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink);\n  font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption); color: var(--sy-ink-subtle);\n}\n.sy-footer__row { display: flex; flex-wrap: wrap; gap: var(--sy-sp-2) var(--sy-sp-4); }\n.sy-footer__meta { display: flex; flex-wrap: wrap; gap: var(--sy-sp-1) var(--sy-sp-3); }\n.sy-footer__sep { opacity: .5; }\n.sy-toc-toggle { display: none; }\n\n/* 11. 密码遮罩 .sy-gate —— 4 位数字 */\n.sy-gate {\n  position: fixed; inset: 0; z-index: var(--sy-z-modal);\n  display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-6); background: var(--sy-paper);\n}\n.sy-gate[hidden] { display: none; }\n.sy-gate__card {\n  width: min(440px, 100%); padding: var(--sy-sp-10) var(--sy-sp-8);\n  background: var(--sy-surface); border: 1px solid var(--sy-border-control);\n  border-top: 4px solid var(--sy-ink); box-shadow: var(--sy-shadow-3);\n}\n.sy-gate__kicker {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-accent);\n}\n.sy-gate__title {\n  margin: 0 0 var(--sy-sp-3); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight);\n  letter-spacing: var(--sy-track-display); color: var(--sy-ink);\n}\n.sy-gate__desc { margin: 0 0 var(--sy-sp-8); font-size: var(--sy-fs-sm); line-height: 1.7; color: var(--sy-ink-muted); }\n.sy-gate__fields { display: flex; gap: var(--sy-sp-2); margin: 0 0 var(--sy-sp-4); }\n.sy-gate__input {\n  flex: 1 1 0; min-width: 0; width: 100%; height: 60px; text-align: center;\n  font-family: var(--sy-font-mono); font-size: 26px; font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); background: var(--sy-paper);\n  border: 1px solid var(--sy-border-control); border-bottom: 2px solid var(--sy-ink);\n  border-radius: var(--sy-r-sm); -moz-appearance: textfield;\n}\n.sy-gate__input::-webkit-inner-spin-button,\n.sy-gate__input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }\n.sy-gate__input:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 2px; }\n.sy-gate__error {\n  display: none; margin: 0 0 var(--sy-sp-4); font-size: var(--sy-fs-xs);\n  color: var(--sy-error-ink); min-height: 1.2em;\n}\n.sy-gate__error[data-show=\"true\"] { display: block; }\n.sy-gate__submit {\n  display: block; width: 100%; min-height: 44px; padding: var(--sy-sp-3) var(--sy-sp-6);\n  font: inherit; font-size: var(--sy-fs-sm); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); color: var(--sy-ink-invert);\n  background: var(--sy-accent); border: 1px solid var(--sy-accent);\n  border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-gate__submit:hover { background: var(--sy-accent-hover); }\n.sy-gate__notice {\n  margin: var(--sy-sp-5) 0 0; padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-2xs);\n  line-height: 1.6; color: var(--sy-ink-subtle);\n}\n\n/* 12. 链接失效页 .sy-expired */\n.sy-expired {\n  min-height: 70vh; display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-16) var(--sy-gutter); text-align: center;\n}\n.sy-expired__inner { max-width: 560px; }\n.sy-expired__code {\n  margin: 0 0 var(--sy-sp-4); font-family: var(--sy-font-mono);\n  font-size: var(--sy-fs-5xl); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-display); color: var(--sy-accent);\n}\n.sy-expired__title {\n  margin: 0 0 var(--sy-sp-4); padding-top: var(--sy-sp-5);\n  border-top: 2px solid var(--sy-ink); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); color: var(--sy-ink);\n}\n.sy-expired__desc { margin: 0 0 var(--sy-sp-6); font-size: var(--sy-fs-sm); line-height: 1.75; color: var(--sy-ink-muted); }\n.sy-expired__contact {\n  margin: 0; padding: var(--sy-sp-4); background: var(--sy-sunken);\n  border-left: 4px solid var(--sy-accent); font-size: var(--sy-fs-xs);\n  line-height: 1.7; color: var(--sy-ink-muted); text-align: left; overflow-wrap: anywhere;\n}\n.sy-expired__notice { margin: var(--sy-sp-6) 0 0; font-size: var(--sy-fs-2xs); color: var(--sy-ink-subtle); line-height: 1.6; }\n\n/* 13. 响应式 · 六断点 */\n@media (min-width: 1440px) {\n  :root { --sy-gutter: var(--sy-sp-16); }\n  .sy-doc-head h1 { font-size: 1.75rem; }\n}\n@media (max-width: 1439px) {\n  :root { --sy-toc-w: 200px; --sy-gutter: var(--sy-sp-8); }\n}\n@media (max-width: 1023px) {\n  :root { --sy-gutter: var(--sy-sp-6); --sy-header-h: var(--sy-header-h-sm); }\n  body { font-size: var(--sy-fs-sm); }\n  .sy-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sy-sp-6); padding-top: var(--sy-sp-8); }\n  .sy-main { grid-column: 1; grid-row: 1; max-width: none; }\n  .sy-toc {\n    grid-column: 1; grid-row: 1; position: fixed; inset: 0 auto 0 0;\n    z-index: var(--sy-z-drawer); width: min(320px, 84vw); max-height: none;\n    padding: var(--sy-sp-6); background: var(--sy-surface);\n    border-right: 1px solid var(--sy-border); box-shadow: var(--sy-shadow-3);\n    transform: translateX(-100%);\n    transition: transform var(--sy-dur-base) var(--sy-ease); overflow-y: auto;\n  }\n  .sy-toc[data-open=\"true\"] { transform: translateX(0); }\n  .sy-toc-toggle {\n    display: inline-flex; align-items: center; gap: var(--sy-sp-2); min-height: 36px;\n    padding: 0 var(--sy-sp-3); font: inherit; font-size: var(--sy-fs-xs);\n    color: var(--sy-ink-muted); background: var(--sy-surface);\n    border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm); cursor: pointer;\n  }\n  .sy-scrim {\n    position: fixed; inset: 0; z-index: calc(var(--sy-z-drawer) - 1);\n    background: var(--sy-overlay); opacity: 0; pointer-events: none;\n    transition: opacity var(--sy-dur-base) var(--sy-ease);\n  }\n  .sy-scrim[data-open=\"true\"] { opacity: 1; pointer-events: auto; }\n  .sy-doc-head h1 { font-size: 1.5rem; }\n  .sy-doc h1 { font-size: 1.75rem; }\n  .sy-doc h2 { font-size: var(--sy-fs-2xl); margin-top: var(--sy-sp-12); }\n  .sy-doc h3 { font-size: var(--sy-fs-xl); }\n  .sy-code__body { padding: var(--sy-sp-3); }\n}\n@media (max-width: 767px) {\n  :root { --sy-gutter: var(--sy-sp-5); }\n  body { line-height: 1.72; }\n  .sy-layout { padding-bottom: var(--sy-sp-16); }\n  .sy-doc-head h1, .sy-doc h1 { font-size: 1.5rem; letter-spacing: var(--sy-track-heading); }\n  .sy-doc h2 { font-size: var(--sy-fs-xl); margin-top: var(--sy-sp-8); }\n  .sy-doc h3 { font-size: var(--sy-fs-lg); margin-top: var(--sy-sp-6); }\n  .sy-doc > p:first-child::first-letter { font-size: 2.8em; }\n  .sy-doc figure, .sy-doc .sy-code, .sy-doc .sy-table-wrap, .sy-doc .sy-math {\n    margin-left: calc(var(--sy-gutter) * -1); margin-right: calc(var(--sy-gutter) * -1);\n  }\n  .sy-doc .sy-code, .sy-doc .sy-math { border-radius: 0; border-left: 0; border-right: 0; }\n  .sy-code__body { font-size: var(--sy-fs-3xs); }\n  .sy-callout { padding: var(--sy-sp-3); }\n  .sy-footer { margin-top: var(--sy-sp-12); }\n  .sy-gate__card { padding: var(--sy-sp-8) var(--sy-sp-6); }\n  .sy-gate__title { font-size: var(--sy-fs-2xl); }\n  .sy-expired__code { font-size: var(--sy-fs-4xl); }\n  .sy-expired__title { font-size: var(--sy-fs-2xl); }\n}\n@media (max-width: 479px) {\n  :root { --sy-gutter: var(--sy-sp-4); }\n  .sy-gate__input { height: 52px; font-size: 22px; }\n}\n@media (pointer: coarse) {\n  .sy-code__btn { min-width: 44px; min-height: 44px; }\n  .sy-iconbtn { width: 44px; height: 44px; }\n  .sy-toc-toggle { min-height: 44px; }\n  .sy-footnotes__ref { padding: 8px 4px; margin: -8px -4px; }\n}\n\n/* 14. 打印 / 另存 PDF */\n@media print {\n  @page { margin: 18mm 16mm; }\n  :root, :root[data-theme=\"dark\"] {\n    color-scheme: light;\n    --sy-paper: #FFFFFF; --sy-surface: #FFFFFF; --sy-sunken: #F6F6F4;\n    --sy-ink: #111111; --sy-ink-muted: #44443F; --sy-ink-subtle: #5F5F59;\n    --sy-border: #D8D7D2; --sy-border-control: #8A8A85; --sy-accent: #1B4DB1;\n    --sy-accent-soft: #EAF0FC;\n    --sy-code-comment: #6B6B66; --sy-code-keyword: #9B2C7A; --sy-code-string: #1E6E3C;\n    --sy-code-number: #135E9E; --sy-code-func: #8A5200; --sy-code-tag: #0E6636;\n    --sy-code-attr: #135E9E; --sy-code-punct: #4A4A45; --sy-code-variable: #111111;\n  }\n  html, body { background: #fff !important; color: #111; }\n  body { font-size: 10.5pt; line-height: 1.7; }\n  .sy-header, .sy-toc, .sy-toc-toggle, .sy-scrim, .sy-code__tools,\n  .sy-header__actions, .sy-skip, .sy-no-print, .sy-gate, .sy-expired { display: none !important; }\n  .sy-layout { display: block; max-width: none; padding: 0; }\n  .sy-main, .sy-footer { max-width: none; margin: 0; }\n  .sy-code, .sy-figure, .sy-table-wrap, .sy-callout, .sy-math, .sy-footnotes {\n    break-inside: avoid; page-break-inside: avoid;\n  }\n  .sy-code--long { break-inside: auto; page-break-inside: auto; }\n  .sy-code--long .sy-code__body { overflow: visible; white-space: pre-wrap; }\n  .sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4 { break-after: avoid; page-break-after: avoid; }\n  .sy-doc img { max-width: 100% !important; break-inside: avoid; }\n  .sy-doc thead { display: table-header-group; }\n  .sy-doc tr { break-inside: avoid; }\n  .sy-doc hr { margin: 12pt 0; }\n  .sy-print-url a[href^=\"http\"]::after { content: \" (\" attr(href) \")\"; font-size: 9pt; color: #5F5F59; }\n}\n\n/* 15. 动效克制 + reduced-motion */\n.sy-lazy { opacity: 0; transition: opacity var(--sy-dur-base) var(--sy-ease); }\n.sy-lazy[data-loaded=\"true\"] { opacity: 1; }\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  *, *::before, *::after {\n    animation-duration: .01ms !important; animation-iteration-count: 1 !important;\n    transition-duration: .01ms !important;\n  }\n}\n";
-const PAGE_SKELETON = "<!DOCTYPE html>\n<html lang=\"zh-CN\" data-theme=\"auto\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<meta name=\"theme-color\" content=\"#FFFFFF\" media=\"(prefers-color-scheme: light)\">\n<meta name=\"theme-color\" content=\"#0E0E0F\" media=\"(prefers-color-scheme: dark)\">\n<meta name=\"referrer\" content=\"no-referrer-when-downgrade\">\n<meta name=\"sy-build\" content=\"{{BUILD_STAMP}}\">\n\n<!-- 标题占位符：插件用 data.name 替换 -->\n<title>{{DOC_TITLE}} · {{SITE_NAME}}</title>\n<meta name=\"description\" content=\"{{DOC_SUMMARY}}\">\n<meta name=\"author\" content=\"{{DOC_AUTHOR}}\">\n\n<!-- Open Graph / 社交卡片（外链分享的关键） -->\n<meta property=\"og:type\" content=\"article\">\n<meta property=\"og:title\" content=\"{{DOC_TITLE}}\">\n<meta property=\"og:description\" content=\"{{DOC_SUMMARY}}\">\n<meta property=\"og:url\" content=\"{{PAGE_URL}}\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n\n<!-- 样式：令牌 + 组件，单文件内联，保证脱离思源也能独立打开 -->\n<style>\n/* ==========================================================================\n   思源笔记 · 静态分享页设计令牌 v1.1「杂志排版式 Editorial / Magazine」\n   --------------------------------------------------------------------------\n   方向：高对比黑白灰基底 + 单一编辑强调色（靛蓝）+ 大字号衬线标题 +\n         首字下沉 / 粗分割线 / 编辑式留白，强调图文层次与视觉冲击。\n   替换说明：本文件整体替换 v1.0「纸墨 Paper & Ink」，不做叠加。\n   --------------------------------------------------------------------------\n   依赖：无。不依赖思源内核 CSS、不依赖 /assets/ /stage/ /appearance/。\n   class 契约：全部沿用工程侧 index.js 生成逻辑中的 sy- 类名，未新增/改名。\n   新增 class：.sy-gate*（密码遮罩）、.sy-expired*（失效页），需工程侧在生成\n   HTML 时带上（详见 siyuan-share-components.md）。\n   --------------------------------------------------------------------------\n   对比度（脚本实算，非估算）：\n     正文 ink/paper 18.88:1 · muted/paper 8.88:1 · subtle/paper 6.03:1\n     强调 accent/paper 7.66:1 · 白字/accent 7.66:1\n     控件边界 border-control：浅色 paper 3.47 / surface 3.32 / sunken 3.04\n     深色 paper 3.71 / surface 3.44 / sunken 3.12（均 ≥3:1，满足 WCAG 1.4.11）\n   ========================================================================== */\n\n/* 0. 主题机制：默认跟随系统，手动切换锁定 data-theme */\n:root { color-scheme: light dark; }\n:root[data-theme=\"light\"] { color-scheme: light; }\n:root[data-theme=\"dark\"]  { color-scheme: dark; }\n\n/* 1. 颜色 · 语义层 */\n:root {\n  --sy-paper:        light-dark(#FFFFFF, #0E0E0F);\n  --sy-surface:      light-dark(#FAFAF8, #171719);\n  --sy-sunken:       light-dark(#F1F0ED, #202023);\n  --sy-overlay:      light-dark(rgba(17,17,17,.52), rgba(0,0,0,.70));\n\n  --sy-ink:          light-dark(#111111, #F5F5F3);      /* 18.88 / 17.68 */\n  --sy-ink-muted:    light-dark(#4A4A48, #B8B8B4);      /* 8.88  / 9.70  */\n  --sy-ink-subtle:   light-dark(#636360, #969692);      /* 6.03  / 6.50  */\n  --sy-ink-invert:   light-dark(#FFFFFF, #0E0E0F);\n\n  /* 装饰性分隔线（不受 WCAG 1.4.11 约束） */\n  --sy-border:        light-dark(#DEDDD9, #2E2E31);\n  --sy-border-strong: light-dark(#BFBEB9, #45454A);\n\n  /* 控件边界专用令牌，≥3:1（WCAG 1.4.11）\n     浅色 #8A8A85：paper 3.47 / surface 3.32 / sunken 3.04\n     深色 #6C6C74：paper 3.71 / surface 3.44 / sunken 3.12 */\n  --sy-border-control: light-dark(#8A8A85, #6C6C74);\n\n  /* 唯一彩色：编辑靛蓝 */\n  --sy-accent:        light-dark(#1B4DB1, #7EA8FF);     /* 7.66 / 8.21 */\n  --sy-accent-hover:  light-dark(#143B8C, #A4C0FF);\n  --sy-accent-soft:   light-dark(#EAF0FC, #16223B);\n  --sy-accent-border: light-dark(#C3D3F5, #2C3E63);\n\n  --sy-selection-bg:  light-dark(#D6E3FF, #26365C);\n  --sy-selection-ink: light-dark(#111111, #F5F5F3);\n\n  --sy-stripe:        light-dark(rgba(17,17,17,.025), rgba(245,245,243,.035));\n  --sy-stripe-strong: light-dark(rgba(17,17,17,.05), rgba(245,245,243,.06));\n\n  /* 代码高亮 token · 浅色（基于 --sy-sunken #F1F0ED） */\n  --sy-code-comment:  #6B6B66;   /* 4.62:1 */\n  --sy-code-keyword:  #9B2C7A;   /* 5.02:1 */\n  --sy-code-string:   #1E6E3C;   /* 4.83:1 */\n  --sy-code-number:   #135E9E;   /* 5.12:1 */\n  --sy-code-func:     #8A5200;   /* 5.07:1 */\n  --sy-code-tag:      #0E6636;   /* 6.31:1 */\n  --sy-code-attr:     #135E9E;\n  --sy-code-punct:    #636360;   /* 5.93:1 */\n  --sy-code-variable: #111111;\n  --sy-code-deleted:  #A12A1E;\n  --sy-code-inserted: #1E6E3C;\n}\n/* 代码高亮 token · 深色（基于 --sy-sunken #202023） */\n:root[data-theme=\"dark\"] {\n  --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n  --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n  --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n  --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) {\n    --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n    --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n    --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n    --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n  }\n}\n\n/* 语义提示框（Callout）· 6 种 */\n:root {\n  --sy-note-ink:    light-dark(#37506E, #A9C4E6); --sy-note-bg:     light-dark(#EDF1F6, #1A222D); --sy-note-border: light-dark(#CBD8E8, #2C3B4D);\n  --sy-info-ink:    light-dark(#1B4DB1, #93B8FF); --sy-info-bg:     light-dark(#EAF0FC, #151F35); --sy-info-border: light-dark(#C3D3F5, #2A3A5E);\n  --sy-tip-ink:     light-dark(#1C6650, #84D2B2); --sy-tip-bg:      light-dark(#E7F4EE, #12241C); --sy-tip-border:  light-dark(#BEDFD0, #244536);\n  --sy-success-ink: light-dark(#22632C, #92D69C); --sy-success-bg:  light-dark(#EAF4EB, #142415); --sy-success-border: light-dark(#C3DFC7, #28432A);\n  --sy-warning-ink: light-dark(#7A4B08, #E5B45E); --sy-warning-bg:  light-dark(#FBF2DF, #251D10); --sy-warning-border: light-dark(#EBD9AC, #45361C);\n  --sy-error-ink:   light-dark(#A12A1E, #F09A8C); --sy-error-bg:    light-dark(#FCEBE8, #271614); --sy-error-border: light-dark(#F0C9C1, #492723);\n}\n\n/* 2. 字体 —— 衬线标题 + 无衬线正文 + 等宽 */\n:root {\n  --sy-font-body: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\",\n                  \"Hiragino Sans GB\", \"Microsoft YaHei UI\", \"Microsoft YaHei\",\n                  \"Source Han Sans SC\", \"Noto Sans SC\", \"WenQuanYi Micro Hei\", sans-serif;\n  --sy-font-display: \"Source Han Serif SC\", \"Noto Serif SC\", \"Songti SC\",\n                     \"STSong\", \"SimSun\", Georgia, \"Times New Roman\", serif;\n  --sy-font-mono: \"JetBrains Mono\", \"Cascadia Mono\", \"SFMono-Regular\", Menlo,\n                  Consolas, \"Liberation Mono\", \"Sarasa Mono SC\",\n                  \"Source Han Mono SC\", \"Noto Sans Mono CJK SC\", monospace;\n\n  /* 杂志式：放大标题级差，形成视觉冲击 */\n  --sy-fs-3xs: 0.6875rem; --sy-fs-2xs: 0.75rem;  --sy-fs-xs: 0.8125rem;\n  --sy-fs-sm:  0.9375rem; --sy-fs-md:  1.0625rem; --sy-fs-lg:  1.25rem;\n  --sy-fs-xl:  1.5rem;    --sy-fs-2xl: 1.875rem;  --sy-fs-3xl: 2.375rem;\n  --sy-fs-4xl: 3rem;      --sy-fs-5xl: 3.75rem;\n\n  --sy-lh-body: 1.78; --sy-lh-tight: 1.15; --sy-lh-heading: 1.25;\n  --sy-lh-code: 1.6;  --sy-lh-caption: 1.5;\n\n  --sy-w-regular: 400; --sy-w-medium: 500; --sy-w-semibold: 600; --sy-w-bold: 700;\n  --sy-track-body: -0.003em; --sy-track-heading: -0.022em;\n  --sy-track-display: -0.03em; --sy-track-label: 0.14em;\n}\n\n/* 3. 间距（4px 基准） */\n:root {\n  --sy-sp-1: 4px;  --sy-sp-2: 8px;  --sy-sp-3: 12px; --sy-sp-4: 16px;\n  --sy-sp-5: 20px; --sy-sp-6: 24px; --sy-sp-8: 32px; --sy-sp-10: 40px;\n  --sy-sp-12: 48px; --sy-sp-16: 64px; --sy-sp-20: 80px; --sy-sp-24: 96px;\n  --sy-para-gap: var(--sy-sp-5); --sy-block-gap: var(--sy-sp-8);\n}\n\n/* 4. 圆角 / 阴影 / 层级 —— 近乎直角，锐利编辑感 */\n:root {\n  --sy-r-xs: 2px; --sy-r-sm: 3px; --sy-r-md: 4px; --sy-r-lg: 6px; --sy-r-full: 999px;\n  --sy-shadow-1: 0 1px 2px light-dark(rgba(17,17,17,.07), rgba(0,0,0,.40));\n  --sy-shadow-2: 0 6px 24px light-dark(rgba(17,17,17,.12), rgba(0,0,0,.52));\n  --sy-shadow-3: 0 16px 48px light-dark(rgba(17,17,17,.16), rgba(0,0,0,.60));\n  --sy-z-base: 0; --sy-z-raised: 10; --sy-z-sticky: 100; --sy-z-toc: 110;\n  --sy-z-drawer: 200; --sy-z-modal: 300; --sy-z-toast: 400; --sy-z-tooltip: 500;\n}\n\n/* 5. 布局 */\n:root {\n  --sy-page-max: 1240px; --sy-measure: 700px; --sy-measure-wide: 980px;\n  --sy-toc-w: 220px; --sy-gutter: var(--sy-sp-12);\n  --sy-header-h: 60px; --sy-header-h-sm: 52px;\n}\n\n/* 6. 动效 */\n:root {\n  --sy-dur-fast: 120ms; --sy-dur-base: 200ms; --sy-dur-slow: 320ms;\n  --sy-ease: cubic-bezier(.2, .6, .3, 1);\n}\n\n/* 7. 基础样式 */\n*, *::before, *::after { box-sizing: border-box; }\nhtml {\n  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth;\n  scroll-padding-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\nbody {\n  margin: 0; background: var(--sy-paper); color: var(--sy-ink);\n  font-family: var(--sy-font-body); font-size: var(--sy-fs-md);\n  line-height: var(--sy-lh-body); letter-spacing: var(--sy-track-body);\n  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  font-variant-numeric: oldstyle-nums proportional-nums; overflow-wrap: break-word;\n}\n::selection { background: var(--sy-selection-bg); color: var(--sy-selection-ink); }\n:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 3px; border-radius: var(--sy-r-xs); }\n.sy-code__body[tabindex], .sy-table-wrap[tabindex], .sy-math[tabindex] { scrollbar-width: thin; }\n.sy-skip {\n  position: absolute; left: -9999px; top: 0; z-index: var(--sy-z-tooltip);\n  padding: var(--sy-sp-2) var(--sy-sp-4); background: var(--sy-surface);\n  color: var(--sy-ink); border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm);\n}\n.sy-skip:focus { left: var(--sy-sp-4); top: var(--sy-sp-2); }\n\n/* 8. 排版 —— 杂志式核心 */\n.sy-doc { margin: 0; }\n.sy-doc > * + * { margin-top: var(--sy-para-gap); }\n\n/* 刊头：粗底边 + 大标题 + 宽字距元信息 */\n.sy-doc-head { border-bottom: 3px solid var(--sy-ink); padding-bottom: var(--sy-sp-8); margin-bottom: var(--sy-sp-12); }\n.sy-doc-head h1, .sy-doc h1 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); margin: 0; overflow-wrap: break-word;\n}\n.sy-doc-head h1 {\n  /* v1.4：正文字号收敛到 28px，避免杂志式大标题过于抢眼 */\n  font-size: 1.75rem; line-height: 1.32; letter-spacing: var(--sy-track-display);\n}\n.sy-doc-head__meta {\n  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sy-sp-2) var(--sy-sp-3);\n  margin-top: var(--sy-sp-5); font-size: var(--sy-fs-2xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-muted);\n}\n\n.sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4, .sy-doc h5, .sy-doc h6 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); line-height: var(--sy-lh-heading);\n  letter-spacing: var(--sy-track-heading); margin: 0;\n  scroll-margin-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\n.sy-doc h1 { font-size: 2rem; line-height: var(--sy-lh-tight); letter-spacing: var(--sy-track-display); }\n.sy-doc h2 { font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); }\n.sy-doc h3 { font-size: var(--sy-fs-2xl); }\n.sy-doc h4 { font-size: var(--sy-fs-xl); }\n.sy-doc h5 { font-size: var(--sy-fs-lg); }\n.sy-doc h6 { font-size: var(--sy-fs-md); color: var(--sy-ink-muted); }\n\n/* h2 上方编辑式粗短线，强化分栏感 */\n.sy-doc h2 { margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink); }\n.sy-doc h2 + * { margin-top: var(--sy-sp-4); }\n.sy-doc h3 { margin-top: var(--sy-sp-10); }\n.sy-doc h4 { margin-top: var(--sy-sp-8); }\n.sy-doc > h1:first-child { margin-top: 0; }\n.sy-doc p { margin: 0; }\n.sy-doc blockquote {\n  margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-3) var(--sy-sp-5);\n  border-left: 3px solid var(--sy-ink);\n  background: var(--sy-sunken);\n  color: var(--sy-ink-muted);\n}\n.sy-doc blockquote p { margin: 0; }\n.sy-doc blockquote p + p { margin-top: var(--sy-sp-2); }\n\n/* 首字下沉：杂志式标志手法 */\n.sy-doc > p:first-child::first-letter {\n  float: left; font-family: var(--sy-font-display); font-size: 3.4em;\n  line-height: .82; font-weight: var(--sy-w-bold); color: var(--sy-ink);\n  padding: .08em .10em 0 0;\n}\n\n.sy-doc a {\n  color: var(--sy-accent); text-decoration: underline; text-decoration-thickness: 1px;\n  text-underline-offset: 3px;\n  text-decoration-color: color-mix(in srgb, var(--sy-accent) 40%, transparent);\n  transition: color var(--sy-dur-fast) var(--sy-ease), text-decoration-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-doc a:hover { color: var(--sy-accent-hover); text-decoration-color: currentColor; }\n.sy-doc a[rel~=\"external\"]::after {\n  content: \"\\2197\"; display: inline-block; margin-left: 2px; font-size: .85em; vertical-align: 1px; opacity: .6;\n}\n.sy-doc ul, .sy-doc ol { margin: 0; padding-left: 1.7em; }\n.sy-doc li { margin: var(--sy-sp-1) 0; }\n.sy-doc li > ul, .sy-doc li > ol { margin-top: var(--sy-sp-1); }\n.sy-doc ul { list-style: disc; }\n.sy-doc ul ul { list-style: circle; }\n.sy-doc ol { list-style: decimal; }\n.sy-doc ul li::marker, .sy-doc ol li::marker { color: var(--sy-ink-subtle); }\n.sy-doc ol li::marker { font-variant-numeric: tabular-nums; }\n.sy-doc hr { border: 0; border-top: 1px solid var(--sy-border); margin: var(--sy-sp-12) 0; }\n.sy-doc strong { font-weight: var(--sy-w-bold); }\n.sy-doc em { font-style: normal; color: var(--sy-ink-muted); } /* 中文不用斜体 */\n.sy-doc mark { background: var(--sy-accent-soft); color: var(--sy-ink); padding: .08em .24em; border-radius: var(--sy-r-xs); }\n.sy-doc img { max-width: 100%; height: auto; display: block; border-radius: var(--sy-r-sm); background: var(--sy-sunken); }\n.sy-doc figure { margin: var(--sy-block-gap) 0; }\n.sy-doc figcaption {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-doc :not(pre) > code {\n  font-family: var(--sy-font-mono); font-size: .87em; padding: .12em .34em;\n  border-radius: var(--sy-r-xs); background: var(--sy-sunken); border: 1px solid var(--sy-border); color: var(--sy-ink);\n}\n\n/* 9.1 引用块：粗竖线 + 大引号 */\n.sy-quote {\n  position: relative; margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-2) 0 var(--sy-sp-2) var(--sy-sp-6);\n  border-left: 4px solid var(--sy-ink); color: var(--sy-ink-muted);\n}\n.sy-quote::before {\n  content: \"\\201C\"; position: absolute; left: var(--sy-sp-3); top: -6px;\n  font-family: var(--sy-font-display); font-size: 2.4em; line-height: 1; color: var(--sy-border-strong);\n}\n.sy-quote > *:first-child { margin-top: 0; }\n.sy-quote > *:last-child  { margin-bottom: 0; }\n.sy-quote cite, .sy-quote .sy-quote__src {\n  display: block; margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs);\n  font-style: normal; letter-spacing: var(--sy-track-label); color: var(--sy-ink-subtle);\n}\n\n/* 9.2 提示框 Callout */\n.sy-callout {\n  --_ink: var(--sy-ink); --_bg: var(--sy-sunken); --_bd: var(--sy-border);\n  display: flex; gap: var(--sy-sp-3); margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-4) var(--sy-sp-5);\n  border: 1px solid var(--_bd); border-left-width: 4px; border-radius: var(--sy-r-md);\n  background: var(--_bg); color: var(--sy-ink); font-size: var(--sy-fs-sm); line-height: 1.72;\n}\n.sy-callout__icon { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 3px; color: var(--_ink); }\n.sy-callout__img  { flex: 0 0 auto; max-width: 40px; height: auto; }\n.sy-callout__body, .sy-callout__content { min-width: 0; flex: 1 1 auto; }\n.sy-callout__body > *, .sy-callout__content > * { margin: 0; }\n.sy-callout__body > * + *, .sy-callout__content > * + * { margin-top: var(--sy-sp-2); }\n.sy-callout__title {\n  font-weight: var(--sy-w-bold); color: var(--_ink);\n  letter-spacing: var(--sy-track-label); margin-bottom: var(--sy-sp-1) !important;\n}\n.sy-callout--note    { --_ink: var(--sy-note-ink);    --_bg: var(--sy-note-bg);    --_bd: var(--sy-note-border); }\n.sy-callout--info    { --_ink: var(--sy-info-ink);    --_bg: var(--sy-info-bg);    --_bd: var(--sy-info-border); }\n.sy-callout--tip     { --_ink: var(--sy-tip-ink);     --_bg: var(--sy-tip-bg);     --_bd: var(--sy-tip-border); }\n.sy-callout--success { --_ink: var(--sy-success-ink); --_bg: var(--sy-success-bg); --_bd: var(--sy-success-border); }\n.sy-callout--warning { --_ink: var(--sy-warning-ink); --_bg: var(--sy-warning-bg); --_bd: var(--sy-warning-border); }\n.sy-callout--error   { --_ink: var(--sy-error-ink);   --_bg: var(--sy-error-bg);   --_bd: var(--sy-error-border); }\n\n/* 9.3 代码块 */\n.sy-code {\n  margin: var(--sy-block-gap) 0; border: 1px solid var(--sy-border);\n  border-radius: var(--sy-r-md); background: var(--sy-sunken); overflow: hidden;\n}\n.sy-code__head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--sy-sp-3);\n  padding: var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-4);\n  border-bottom: 1px solid var(--sy-border);\n  background: color-mix(in srgb, var(--sy-sunken) 65%, var(--sy-paper));\n}\n.sy-code__lang {\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-code__tools { display: flex; gap: var(--sy-sp-1); }\n.sy-code__btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  min-width: 28px; min-height: 28px; padding: 0 var(--sy-sp-2);\n  font: inherit; font-size: var(--sy-fs-3xs); color: var(--sy-ink-subtle);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-xs); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-code__btn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-code__btn[data-state=\"done\"] { color: var(--sy-success-ink); }\n.sy-code__btn svg { width: 13px; height: 13px; }\n.sy-code__body {\n  margin: 0; padding: var(--sy-sp-4); overflow-x: auto; overscroll-behavior-x: contain;\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-xs);\n  line-height: var(--sy-lh-code); tab-size: 2; color: var(--sy-ink);\n}\n.sy-code__body code { font: inherit; background: none; border: 0; padding: 0; }\n.sy-code--wrap .sy-code__body { white-space: pre-wrap; overflow-wrap: anywhere; }\n.sy-code--numbered .sy-code__body code { counter-reset: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line { display: block; counter-increment: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line::before {\n  content: counter(sy-ln); display: inline-block; width: 2.2em; margin-right: 1em;\n  text-align: right; color: var(--sy-ink-subtle); opacity: .6; user-select: none;\n}\n.hljs-comment, .hljs-quote { color: var(--sy-code-comment); font-style: normal; }\n.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--sy-code-keyword); }\n.hljs-string, .hljs-regexp, .hljs-addition { color: var(--sy-code-string); }\n.hljs-number, .hljs-symbol { color: var(--sy-code-number); }\n.hljs-title, .hljs-title.function_, .hljs-section { color: var(--sy-code-func); }\n.hljs-tag, .hljs-name { color: var(--sy-code-tag); }\n.hljs-attr, .hljs-attribute { color: var(--sy-code-attr); }\n.hljs-punctuation, .hljs-operator { color: var(--sy-code-punct); }\n.hljs-variable, .hljs-params { color: var(--sy-code-variable); }\n.hljs-deletion { color: var(--sy-code-deleted); }\n\n/* 9.4 表格 */\n.sy-table-wrap {\n  margin: var(--sy-block-gap) 0; overflow-x: auto; overscroll-behavior-x: contain;\n  border: 1px solid var(--sy-border); border-radius: var(--sy-r-md); background: var(--sy-surface);\n}\n.sy-doc table, .sy-table-wrap table { width: 100%; border-collapse: collapse; font-size: var(--sy-fs-xs); line-height: 1.6; }\n.sy-doc th, .sy-doc td, .sy-table-wrap th, .sy-table-wrap td {\n  padding: var(--sy-sp-2) var(--sy-sp-3); text-align: left;\n  border-bottom: 1px solid var(--sy-border); vertical-align: top;\n}\n.sy-doc thead th, .sy-table-wrap thead th {\n  background: var(--sy-sunken); font-weight: var(--sy-w-bold); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-ink-muted); white-space: nowrap; border-bottom: 2px solid var(--sy-ink);\n}\n.sy-doc tbody tr:nth-child(even), .sy-table-wrap tbody tr:nth-child(even) { background: var(--sy-stripe); }\n.sy-doc tbody tr:hover, .sy-table-wrap tbody tr:hover { background: var(--sy-stripe-strong); }\n.sy-doc tbody tr:last-child td, .sy-table-wrap tbody tr:last-child td { border-bottom: 0; }\n.sy-doc td[data-numeric=\"true\"], .sy-doc th[data-numeric=\"true\"],\n.sy-table-wrap td[data-numeric=\"true\"], .sy-table-wrap th[data-numeric=\"true\"] {\n  text-align: right; font-variant-numeric: tabular-nums;\n}\n\n/* 9.5 图片 / 兜底 */\n.sy-figure { margin: var(--sy-block-gap) 0; }\n.sy-figure img {\n  width: 100%; border: 1px solid var(--sy-border); border-radius: var(--sy-r-sm);\n  background: var(--sy-sunken); box-shadow: var(--sy-shadow-1);\n}\n.sy-figure--plain img { border: 0; box-shadow: none; }\n.sy-figure__cap {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-img-fallback {\n  display: flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: var(--sy-sp-2); min-height: 140px; padding: var(--sy-sp-6);\n  border: 1px dashed var(--sy-border-control); border-radius: var(--sy-r-md);\n  background: var(--sy-sunken); color: var(--sy-ink-subtle); font-size: var(--sy-fs-xs); text-align: center;\n}\n.sy-img-fallback svg { width: 28px; height: 28px; opacity: .55; }\n.sy-img-fallback__name { color: var(--sy-ink-muted); word-break: break-all; }\n\n/* 9.6 公式 */\n.sy-math {\n  margin: var(--sy-block-gap) 0; padding: var(--sy-sp-5) var(--sy-sp-4);\n  overflow-x: auto; overscroll-behavior-x: contain; text-align: center;\n  background: var(--sy-sunken); border: 1px solid var(--sy-border);\n  border-left: 4px solid var(--sy-accent); border-radius: var(--sy-r-md); font-size: var(--sy-fs-md);\n}\n.sy-math--inline { display: inline-block; margin: 0; padding: 0 .35em; border: 0; background: none; text-align: left; }\n.sy-math .katex-display { margin: 0; }\n.sy-math .katex { font-size: 1.05em; }\n\n/* 9.7 徽章 */\n.sy-badge {\n  display: inline-flex; align-items: center; gap: 4px; height: 22px;\n  padding: 0 var(--sy-sp-2); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-accent); background: var(--sy-accent-soft);\n  border: 1px solid var(--sy-accent-border); border-radius: var(--sy-r-full); white-space: nowrap;\n}\n.sy-badge--muted { color: var(--sy-ink-muted); background: var(--sy-sunken); border-color: var(--sy-border); }\n\n/* 9.8 内核结构适配后的组件：脚注 / 任务 / 块 */\n.sy-doc__block { margin: 0; }\n.sy-task { display: flex; align-items: flex-start; gap: var(--sy-sp-2); }\n.sy-task__box {\n  flex: 0 0 auto; width: 16px; height: 16px; margin-top: 4px;\n  display: inline-flex; align-items: center; justify-content: center;\n  border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-xs);\n  background: var(--sy-paper); color: transparent; font-size: 11px; line-height: 1;\n}\n.sy-task__box--checked { background: var(--sy-accent); border-color: var(--sy-accent); color: var(--sy-ink-invert); }\n.sy-task__box--checked::after { content: \"\\2713\"; }\n.sy-task:has(.sy-task__box--checked) > *:not(.sy-task__box) { color: var(--sy-ink-subtle); }\n.sy-footnotes {\n  margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-xs); color: var(--sy-ink-muted);\n}\n.sy-footnotes__hr { border: 0; border-top: 2px solid var(--sy-ink); margin: 0 0 var(--sy-sp-4); width: 48px; }\n.sy-footnotes__list { margin: 0; padding-left: 1.6em; }\n.sy-footnotes__list li { margin: var(--sy-sp-1) 0; }\n.sy-footnotes__ref {\n  font-size: .72em; vertical-align: super; color: var(--sy-accent); text-decoration: none; padding: 0 1px;\n}\n.sy-footnotes__ref:hover { text-decoration: underline; }\n\n/* 10. 页眉 / 布局 / 目录 / 页脚 */\n.sy-header {\n  position: sticky; top: 0; z-index: var(--sy-z-sticky); height: var(--sy-header-h);\n  display: flex; align-items: center;\n  background: color-mix(in srgb, var(--sy-paper) 88%, transparent);\n  backdrop-filter: saturate(160%) blur(12px); -webkit-backdrop-filter: saturate(160%) blur(12px);\n  border-bottom: 1px solid transparent;\n  transition: border-color var(--sy-dur-base) var(--sy-ease);\n}\n.sy-header[data-scrolled=\"true\"] { border-bottom-color: var(--sy-border); }\n.sy-header__inner {\n  width: 100%; max-width: var(--sy-page-max); margin: 0 auto;\n  padding: 0 var(--sy-gutter); display: flex; align-items: center; gap: var(--sy-sp-4);\n}\n.sy-header__actions { display: flex; align-items: center; gap: var(--sy-sp-1); margin-left: auto; }\n.sy-iconbtn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 36px; height: 36px; padding: 0; color: var(--sy-ink-muted);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-iconbtn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-iconbtn svg { width: 17px; height: 17px; }\n\n.sy-layout {\n  max-width: var(--sy-page-max); margin: 0 auto;\n  padding: var(--sy-sp-12) var(--sy-gutter) var(--sy-sp-24);\n  display: grid; grid-template-columns: minmax(0, 1fr) var(--sy-toc-w);\n  gap: var(--sy-sp-16); align-items: start;\n}\n/* DOM 顺序为「正文 → 目录」，必须显式指定列位，避免 Grid 自动填充导致目录抢正文列 */\n.sy-main { grid-column: 1; grid-row: 1; min-width: 0; max-width: var(--sy-measure); }\n.sy-toc  { grid-column: 2; grid-row: 1; }\n.sy-toc {\n  position: sticky; top: calc(var(--sy-header-h) + var(--sy-sp-6)); z-index: var(--sy-z-toc);\n  max-height: calc(100vh - var(--sy-header-h) - var(--sy-sp-12));\n  overflow-y: auto; overscroll-behavior: contain; font-size: var(--sy-fs-xs);\n  scrollbar-width: thin; border-top: 2px solid var(--sy-ink); padding-top: var(--sy-sp-3);\n}\n.sy-toc__title {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-toc__list { list-style: none; margin: 0; padding: 0; }\n.sy-toc__list li { margin: 0; }\n.sy-toc__link {\n  display: block; padding: 6px var(--sy-sp-2) 6px var(--sy-sp-3);\n  margin-left: calc(var(--sy-toc-indent, 0) * 12px);\n  color: var(--sy-ink-muted); text-decoration: none;\n  border-left: 2px solid var(--sy-border); line-height: 1.45; overflow-wrap: anywhere;\n  transition: color var(--sy-dur-fast) var(--sy-ease), border-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-toc__link:hover { color: var(--sy-ink); }\n.sy-toc__link[aria-current=\"true\"] { color: var(--sy-accent); border-left-color: var(--sy-accent); font-weight: var(--sy-w-bold); }\n.sy-footer {\n  max-width: var(--sy-measure); margin: var(--sy-sp-16) auto 0;\n  padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink);\n  font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption); color: var(--sy-ink-subtle);\n}\n.sy-footer__row { display: flex; flex-wrap: wrap; gap: var(--sy-sp-2) var(--sy-sp-4); }\n.sy-footer__meta { display: flex; flex-wrap: wrap; gap: var(--sy-sp-1) var(--sy-sp-3); }\n.sy-footer__sep { opacity: .5; }\n.sy-toc-toggle { display: none; }\n\n/* 11. 密码遮罩 .sy-gate —— 4 位数字 */\n.sy-gate {\n  position: fixed; inset: 0; z-index: var(--sy-z-modal);\n  display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-6); background: var(--sy-paper);\n}\n.sy-gate[hidden] { display: none; }\n.sy-gate__card {\n  width: min(440px, 100%); padding: var(--sy-sp-10) var(--sy-sp-8);\n  background: var(--sy-surface); border: 1px solid var(--sy-border-control);\n  border-top: 4px solid var(--sy-ink); box-shadow: var(--sy-shadow-3);\n}\n.sy-gate__kicker {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-accent);\n}\n.sy-gate__title {\n  margin: 0 0 var(--sy-sp-3); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight);\n  letter-spacing: var(--sy-track-display); color: var(--sy-ink);\n}\n.sy-gate__desc { margin: 0 0 var(--sy-sp-8); font-size: var(--sy-fs-sm); line-height: 1.7; color: var(--sy-ink-muted); }\n.sy-gate__fields { display: flex; gap: var(--sy-sp-2); margin: 0 0 var(--sy-sp-4); }\n.sy-gate__input {\n  flex: 1 1 0; min-width: 0; width: 100%; height: 60px; text-align: center;\n  font-family: var(--sy-font-mono); font-size: 26px; font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); background: var(--sy-paper);\n  border: 1px solid var(--sy-border-control); border-bottom: 2px solid var(--sy-ink);\n  border-radius: var(--sy-r-sm); -moz-appearance: textfield;\n}\n.sy-gate__input::-webkit-inner-spin-button,\n.sy-gate__input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }\n.sy-gate__input:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 2px; }\n.sy-gate__error {\n  display: none; margin: 0 0 var(--sy-sp-4); font-size: var(--sy-fs-xs);\n  color: var(--sy-error-ink); min-height: 1.2em;\n}\n.sy-gate__error[data-show=\"true\"] { display: block; }\n.sy-gate__submit {\n  display: block; width: 100%; min-height: 44px; padding: var(--sy-sp-3) var(--sy-sp-6);\n  font: inherit; font-size: var(--sy-fs-sm); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); color: var(--sy-ink-invert);\n  background: var(--sy-accent); border: 1px solid var(--sy-accent);\n  border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-gate__submit:hover { background: var(--sy-accent-hover); }\n.sy-gate__notice {\n  margin: var(--sy-sp-5) 0 0; padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-2xs);\n  line-height: 1.6; color: var(--sy-ink-subtle);\n}\n\n/* 12. 链接失效页 .sy-expired */\n.sy-expired {\n  min-height: 70vh; display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-16) var(--sy-gutter); text-align: center;\n}\n.sy-expired__inner { max-width: 560px; }\n.sy-expired__code {\n  margin: 0 0 var(--sy-sp-4); font-family: var(--sy-font-mono);\n  font-size: var(--sy-fs-5xl); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-display); color: var(--sy-accent);\n}\n.sy-expired__title {\n  margin: 0 0 var(--sy-sp-4); padding-top: var(--sy-sp-5);\n  border-top: 2px solid var(--sy-ink); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); color: var(--sy-ink);\n}\n.sy-expired__desc { margin: 0 0 var(--sy-sp-6); font-size: var(--sy-fs-sm); line-height: 1.75; color: var(--sy-ink-muted); }\n.sy-expired__contact {\n  margin: 0; padding: var(--sy-sp-4); background: var(--sy-sunken);\n  border-left: 4px solid var(--sy-accent); font-size: var(--sy-fs-xs);\n  line-height: 1.7; color: var(--sy-ink-muted); text-align: left; overflow-wrap: anywhere;\n}\n.sy-expired__notice { margin: var(--sy-sp-6) 0 0; font-size: var(--sy-fs-2xs); color: var(--sy-ink-subtle); line-height: 1.6; }\n\n/* 13. 响应式 · 六断点 */\n@media (min-width: 1440px) {\n  :root { --sy-gutter: var(--sy-sp-16); }\n  .sy-doc-head h1 { font-size: 1.75rem; }\n}\n@media (max-width: 1439px) {\n  :root { --sy-toc-w: 200px; --sy-gutter: var(--sy-sp-8); }\n}\n@media (max-width: 1023px) {\n  :root { --sy-gutter: var(--sy-sp-6); --sy-header-h: var(--sy-header-h-sm); }\n  body { font-size: var(--sy-fs-sm); }\n  .sy-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sy-sp-6); padding-top: var(--sy-sp-8); }\n  .sy-main { grid-column: 1; grid-row: 1; max-width: none; }\n  .sy-toc {\n    grid-column: 1; grid-row: 1; position: fixed; inset: 0 auto 0 0;\n    z-index: var(--sy-z-drawer); width: min(320px, 84vw); max-height: none;\n    padding: var(--sy-sp-6); background: var(--sy-surface);\n    border-right: 1px solid var(--sy-border); box-shadow: var(--sy-shadow-3);\n    transform: translateX(-100%);\n    transition: transform var(--sy-dur-base) var(--sy-ease); overflow-y: auto;\n  }\n  .sy-toc[data-open=\"true\"] { transform: translateX(0); }\n  .sy-toc-toggle {\n    display: inline-flex; align-items: center; gap: var(--sy-sp-2); min-height: 36px;\n    padding: 0 var(--sy-sp-3); font: inherit; font-size: var(--sy-fs-xs);\n    color: var(--sy-ink-muted); background: var(--sy-surface);\n    border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm); cursor: pointer;\n  }\n  .sy-scrim {\n    position: fixed; inset: 0; z-index: calc(var(--sy-z-drawer) - 1);\n    background: var(--sy-overlay); opacity: 0; pointer-events: none;\n    transition: opacity var(--sy-dur-base) var(--sy-ease);\n  }\n  .sy-scrim[data-open=\"true\"] { opacity: 1; pointer-events: auto; }\n  .sy-doc-head h1 { font-size: 1.5rem; }\n  .sy-doc h1 { font-size: 1.75rem; }\n  .sy-doc h2 { font-size: var(--sy-fs-2xl); margin-top: var(--sy-sp-12); }\n  .sy-doc h3 { font-size: var(--sy-fs-xl); }\n  .sy-code__body { padding: var(--sy-sp-3); }\n}\n@media (max-width: 767px) {\n  :root { --sy-gutter: var(--sy-sp-5); }\n  body { line-height: 1.72; }\n  .sy-layout { padding-bottom: var(--sy-sp-16); }\n  .sy-doc-head h1, .sy-doc h1 { font-size: 1.5rem; letter-spacing: var(--sy-track-heading); }\n  .sy-doc h2 { font-size: var(--sy-fs-xl); margin-top: var(--sy-sp-8); }\n  .sy-doc h3 { font-size: var(--sy-fs-lg); margin-top: var(--sy-sp-6); }\n  .sy-doc > p:first-child::first-letter { font-size: 2.8em; }\n  .sy-doc figure, .sy-doc .sy-code, .sy-doc .sy-table-wrap, .sy-doc .sy-math {\n    margin-left: calc(var(--sy-gutter) * -1); margin-right: calc(var(--sy-gutter) * -1);\n  }\n  .sy-doc .sy-code, .sy-doc .sy-math { border-radius: 0; border-left: 0; border-right: 0; }\n  .sy-code__body { font-size: var(--sy-fs-3xs); }\n  .sy-callout { padding: var(--sy-sp-3); }\n  .sy-footer { margin-top: var(--sy-sp-12); }\n  .sy-gate__card { padding: var(--sy-sp-8) var(--sy-sp-6); }\n  .sy-gate__title { font-size: var(--sy-fs-2xl); }\n  .sy-expired__code { font-size: var(--sy-fs-4xl); }\n  .sy-expired__title { font-size: var(--sy-fs-2xl); }\n}\n@media (max-width: 479px) {\n  :root { --sy-gutter: var(--sy-sp-4); }\n  .sy-gate__input { height: 52px; font-size: 22px; }\n}\n@media (pointer: coarse) {\n  .sy-code__btn { min-width: 44px; min-height: 44px; }\n  .sy-iconbtn { width: 44px; height: 44px; }\n  .sy-toc-toggle { min-height: 44px; }\n  .sy-footnotes__ref { padding: 8px 4px; margin: -8px -4px; }\n}\n\n/* 14. 打印 / 另存 PDF */\n@media print {\n  @page { margin: 18mm 16mm; }\n  :root, :root[data-theme=\"dark\"] {\n    color-scheme: light;\n    --sy-paper: #FFFFFF; --sy-surface: #FFFFFF; --sy-sunken: #F6F6F4;\n    --sy-ink: #111111; --sy-ink-muted: #44443F; --sy-ink-subtle: #5F5F59;\n    --sy-border: #D8D7D2; --sy-border-control: #8A8A85; --sy-accent: #1B4DB1;\n    --sy-accent-soft: #EAF0FC;\n    --sy-code-comment: #6B6B66; --sy-code-keyword: #9B2C7A; --sy-code-string: #1E6E3C;\n    --sy-code-number: #135E9E; --sy-code-func: #8A5200; --sy-code-tag: #0E6636;\n    --sy-code-attr: #135E9E; --sy-code-punct: #4A4A45; --sy-code-variable: #111111;\n  }\n  html, body { background: #fff !important; color: #111; }\n  body { font-size: 10.5pt; line-height: 1.7; }\n  .sy-header, .sy-toc, .sy-toc-toggle, .sy-scrim, .sy-code__tools,\n  .sy-header__actions, .sy-skip, .sy-no-print, .sy-gate, .sy-expired { display: none !important; }\n  .sy-layout { display: block; max-width: none; padding: 0; }\n  .sy-main, .sy-footer { max-width: none; margin: 0; }\n  .sy-code, .sy-figure, .sy-table-wrap, .sy-callout, .sy-math, .sy-footnotes {\n    break-inside: avoid; page-break-inside: avoid;\n  }\n  .sy-code--long { break-inside: auto; page-break-inside: auto; }\n  .sy-code--long .sy-code__body { overflow: visible; white-space: pre-wrap; }\n  .sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4 { break-after: avoid; page-break-after: avoid; }\n  .sy-doc img { max-width: 100% !important; break-inside: avoid; }\n  .sy-doc thead { display: table-header-group; }\n  .sy-doc tr { break-inside: avoid; }\n  .sy-doc hr { margin: 12pt 0; }\n  .sy-print-url a[href^=\"http\"]::after { content: \" (\" attr(href) \")\"; font-size: 9pt; color: #5F5F59; }\n}\n\n/* 15. 动效克制 + reduced-motion */\n.sy-lazy { opacity: 0; transition: opacity var(--sy-dur-base) var(--sy-ease); }\n.sy-lazy[data-loaded=\"true\"] { opacity: 1; }\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  *, *::before, *::after {\n    animation-duration: .01ms !important; animation-iteration-count: 1 !important;\n    transition-duration: .01ms !important;\n  }\n}\n\n</style>\n{{HEAD_RESOURCES}}\n</head>\n<body>\n\n<a class=\"sy-skip\" href=\"#sy-main\">跳到正文</a>\n\n<!-- ========== 页眉 ========== -->\n<header class=\"sy-header\" data-scrolled=\"false\">\n  <div class=\"sy-header__inner\">\n    <!-- 窄屏目录抽屉开关（≥1024px 隐藏） -->\n    <button class=\"sy-toc-toggle\" type=\"button\" aria-controls=\"sy-toc\" aria-expanded=\"false\">\n      <svg width=\"15\" height=\"15\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" aria-hidden=\"true\">\n        <path d=\"M2.5 4h11M2.5 8h11M2.5 12h7\"/>\n      </svg>\n      目录\n    </button>\n\n    <div class=\"sy-header__actions\">\n      <!-- 主题切换：跟随系统 → 浅 → 深 循环 -->\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"toggle-theme\" title=\"切换主题\" aria-label=\"切换主题\">\n        <svg data-icon=\"theme\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <circle cx=\"8\" cy=\"8\" r=\"3.2\"/>\n          <path d=\"M8 1v1.6M8 13.4V15M15 8h-1.6M2.6 8H1M12.9 3.1l-1.1 1.1M4.2 11.8l-1.1 1.1M12.9 12.9l-1.1-1.1M4.2 4.2L3.1 3.1\"/>\n        </svg>\n      </button>\n\n      <!-- 复制本页链接 -->\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"copy-link\" title=\"复制链接\" aria-label=\"复制链接\">\n        <svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <path d=\"M6.5 9.5a2.8 2.8 0 0 0 4 0l2-2a2.83 2.83 0 0 0-4-4l-1 1\"/>\n          <path d=\"M9.5 6.5a2.8 2.8 0 0 0-4 0l-2 2a2.83 2.83 0 0 0 4 4l1-1\"/>\n        </svg>\n      </button>\n\n      <!-- 打印 / 另存 PDF -->\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"print\" title=\"打印 / 另存为 PDF\" aria-label=\"打印\">\n        <svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <path d=\"M4.5 6V2h7v4M4.5 12H3a1 1 0 0 1-1-1V7.5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1h-1.5\"/>\n          <path d=\"M4.5 9.5h7V14h-7z\"/>\n        </svg>\n      </button>\n    </div>\n  </div>\n</header>\n\n<!-- 窄屏目录遮罩 -->\n<div class=\"sy-scrim\" data-open=\"false\" aria-hidden=\"true\"></div>\n\n<!-- ========== 主体 ========== -->\n<!--\n  DOM 顺序为「正文 → 目录」：读屏与键盘 Tab 顺序应先走正文，目录作为辅助导航靠后。\n  视觉上目录仍在右侧——由 CSS .sy-main / .sy-toc 的 grid-column 显式指定列位实现，\n  不可依赖 Grid 的自动填充（自动填充会让 DOM 中靠前的目录抢占正文列）。\n-->\n<div class=\"sy-layout\">\n\n  <!-- 正文 -->\n  <main class=\"sy-main\" id=\"sy-main\" tabindex=\"0\" role=\"region\" aria-label=\"正文\">\n    <article class=\"sy-doc\">\n\n      <!-- 文档元信息条：分享页的信任锚点（不显示笔记本标签） -->\n      <header class=\"sy-doc-head\">\n        <h1>{{DOC_TITLE}}</h1>\n        <p class=\"sy-doc-head__meta\">\n          <span>更新于 {{UPDATED_AT}}</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>约 {{READ_MINUTES}} 分钟读完</span>\n        </p>\n      </header>\n\n      <!--\n        正文内容注入点：\n        插件将 POST /api/export/exportHTML 返回的 data.content（正文 HTML 片段）\n        经过「类名归一化」后注入此处。归一化规则见规范文档 §7.2。\n        注意：data.content 不含 <html>/<head>/<style>/<script>，因此本模板必须自带全部样式。\n      -->\n      {{DOC_CONTENT}}\n\n    </article>\n\n    <!-- ========== 页脚 ========== -->\n    <footer class=\"sy-footer\" id=\"sy-footer\">\n      <div class=\"sy-footer__row\">\n        <div class=\"sy-footer__meta\">\n          <span>最后更新 {{UPDATED_AT}}</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>{{WORD_COUNT}} 字</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>{{FOOTER_BRAND}}</span>\n        </div>\n      </div>\n      <p style=\"margin:var(--sy-sp-4) 0 0\" id=\"sy-footer-note\">\n        {{FOOTER_NOTE}}\n      </p>\n    </footer>\n  </main>\n\n  <!-- 目录（≥1024px 常驻右侧，窄屏变为左侧抽屉） -->\n  <aside class=\"sy-toc\" id=\"sy-toc\" data-open=\"false\" aria-label=\"目录\">\n    <p class=\"sy-toc__title\">目录</p>\n    <ul class=\"sy-toc__list\">\n      {{TOC_ITEMS}}\n    </ul>\n  </aside>\n\n</div>\n\n<!-- ========== 脚本（可选；用于主题切换、复制、目录高亮、KaTeX 渲染） ========== -->\n<script>\n/* 主题：默认跟随系统；用户手动切换后写入 localStorage 并锁定 data-theme */\n(function () {\n  var KEY = 'siyuan-share-theme';\n  var saved = null;\n  try { saved = localStorage.getItem(KEY); } catch (e) {}\n  var root = document.documentElement;\n  if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);\n  else root.removeAttribute('data-theme');\n\n  document.addEventListener('click', function (e) {\n    var btn = e.target.closest('[data-action=\"toggle-theme\"]');\n    if (!btn) return;\n    var cur = root.getAttribute('data-theme');\n    var next = cur === 'dark' ? 'light' : (cur === 'light' ? '' : 'dark');\n    if (next) { root.setAttribute('data-theme', next); } else { root.removeAttribute('data-theme'); }\n    try { if (next) localStorage.setItem(KEY, next); else localStorage.removeItem(KEY); } catch (e) {}\n  });\n})();\n\n/* 页眉滚动分隔线 */\n(function () {\n  var h = document.querySelector('.sy-header');\n  if (!h) return;\n  var onScroll = function () { h.setAttribute('data-scrolled', window.scrollY > 8 ? 'true' : 'false'); };\n  onScroll();\n  window.addEventListener('scroll', onScroll, { passive: true });\n})();\n\n/* 窄屏目录抽屉 */\n(function () {\n  var toc = document.getElementById('sy-toc');\n  var scrim = document.querySelector('.sy-scrim');\n  var toggle = document.querySelector('.sy-toc-toggle');\n  if (!toc || !toggle) return;\n  function setOpen(v) {\n    toc.setAttribute('data-open', String(v));\n    if (scrim) scrim.setAttribute('data-open', String(v));\n    toggle.setAttribute('aria-expanded', String(v));\n  }\n  toggle.addEventListener('click', function () { setOpen(toc.getAttribute('data-open') !== 'true'); });\n  if (scrim) scrim.addEventListener('click', function () { setOpen(false); });\n  toc.addEventListener('click', function (e) { if (e.target.closest('a')) setOpen(false); });\n})();\n\n/* 复制链接 */\n(function () {\n  document.addEventListener('click', function (e) {\n    var btn = e.target.closest('[data-action=\"copy-link\"]');\n    if (!btn) return;\n    var url = location.href;\n    var done = function () {\n      btn.setAttribute('data-state', 'done');\n      btn.style.color = 'var(--sy-success-ink)';\n      setTimeout(function () { btn.removeAttribute('data-state'); btn.style.color = ''; }, 1400);\n    };\n    if (navigator.clipboard && navigator.clipboard.writeText) {\n      navigator.clipboard.writeText(url).then(done, function () {});\n    } else {\n      var ta = document.createElement('textarea');\n      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';\n      document.body.appendChild(ta); ta.select();\n      try { document.execCommand('copy'); done(); } catch (e) {}\n      document.body.removeChild(ta);\n    }\n  });\n})();\n\n/* 打印 */\n(function () {\n  document.addEventListener('click', function (e) {\n    if (e.target.closest('[data-action=\"print\"]')) window.print();\n  });\n})();\n</script>\n\n\n{{BODY_SCRIPTS}}\n</body>\n</html>\n";
+const PAGE_CSS = "\n\n\n:root { color-scheme: light dark; }\n:root[data-theme=\"light\"] { color-scheme: light; }\n:root[data-theme=\"dark\"]  { color-scheme: dark; }\n\n\n:root {\n  --sy-paper:        light-dark(#FFFFFF, #0E0E0F);\n  --sy-surface:      light-dark(#FAFAF8, #171719);\n  --sy-sunken:       light-dark(#F1F0ED, #202023);\n  --sy-overlay:      light-dark(rgba(17,17,17,.52), rgba(0,0,0,.70));\n\n  --sy-ink:          light-dark(#111111, #F5F5F3);      \n  --sy-ink-muted:    light-dark(#4A4A48, #B8B8B4);      \n  --sy-ink-subtle:   light-dark(#636360, #969692);      \n  --sy-ink-invert:   light-dark(#FFFFFF, #0E0E0F);\n\n  \n  --sy-border:        light-dark(#DEDDD9, #2E2E31);\n  --sy-border-strong: light-dark(#BFBEB9, #45454A);\n\n  \n  --sy-border-control: light-dark(#8A8A85, #6C6C74);\n\n  \n  --sy-accent:        light-dark(#1B4DB1, #7EA8FF);     \n  --sy-accent-hover:  light-dark(#143B8C, #A4C0FF);\n  --sy-accent-soft:   light-dark(#EAF0FC, #16223B);\n  --sy-accent-border: light-dark(#C3D3F5, #2C3E63);\n\n  --sy-selection-bg:  light-dark(#D6E3FF, #26365C);\n  --sy-selection-ink: light-dark(#111111, #F5F5F3);\n\n  --sy-stripe:        light-dark(rgba(17,17,17,.025), rgba(245,245,243,.035));\n  --sy-stripe-strong: light-dark(rgba(17,17,17,.05), rgba(245,245,243,.06));\n\n  \n  --sy-code-comment:  #6B6B66;   \n  --sy-code-keyword:  #9B2C7A;   \n  --sy-code-string:   #1E6E3C;   \n  --sy-code-number:   #135E9E;   \n  --sy-code-func:     #8A5200;   \n  --sy-code-tag:      #0E6636;   \n  --sy-code-attr:     #135E9E;\n  --sy-code-punct:    #636360;   \n  --sy-code-variable: #111111;\n  --sy-code-deleted:  #A12A1E;\n  --sy-code-inserted: #1E6E3C;\n}\n\n:root[data-theme=\"dark\"] {\n  --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n  --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n  --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n  --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n}\n@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) {\n    --sy-code-comment: #9A9A96; --sy-code-keyword: #E79ACD; --sy-code-string: #8FD4A6;\n    --sy-code-number: #86C2FF; --sy-code-func: #E8C06A; --sy-code-tag: #7FE5A8;\n    --sy-code-attr: #86C2FF; --sy-code-punct: #B8B8B4; --sy-code-variable: #F5F5F3;\n    --sy-code-deleted: #F09A8C; --sy-code-inserted: #8FD4A6;\n  }\n}\n\n\n:root {\n  --sy-note-ink:    light-dark(#37506E, #A9C4E6); --sy-note-bg:     light-dark(#EDF1F6, #1A222D); --sy-note-border: light-dark(#CBD8E8, #2C3B4D);\n  --sy-info-ink:    light-dark(#1B4DB1, #93B8FF); --sy-info-bg:     light-dark(#EAF0FC, #151F35); --sy-info-border: light-dark(#C3D3F5, #2A3A5E);\n  --sy-tip-ink:     light-dark(#1C6650, #84D2B2); --sy-tip-bg:      light-dark(#E7F4EE, #12241C); --sy-tip-border:  light-dark(#BEDFD0, #244536);\n  --sy-success-ink: light-dark(#22632C, #92D69C); --sy-success-bg:  light-dark(#EAF4EB, #142415); --sy-success-border: light-dark(#C3DFC7, #28432A);\n  --sy-warning-ink: light-dark(#7A4B08, #E5B45E); --sy-warning-bg:  light-dark(#FBF2DF, #251D10); --sy-warning-border: light-dark(#EBD9AC, #45361C);\n  --sy-error-ink:   light-dark(#A12A1E, #F09A8C); --sy-error-bg:    light-dark(#FCEBE8, #271614); --sy-error-border: light-dark(#F0C9C1, #492723);\n}\n\n\n:root {\n  --sy-font-body: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"PingFang SC\",\n                  \"Hiragino Sans GB\", \"Microsoft YaHei UI\", \"Microsoft YaHei\",\n                  \"Source Han Sans SC\", \"Noto Sans SC\", \"WenQuanYi Micro Hei\", sans-serif;\n  --sy-font-display: \"Source Han Serif SC\", \"Noto Serif SC\", \"Songti SC\",\n                     \"STSong\", \"SimSun\", Georgia, \"Times New Roman\", serif;\n  --sy-font-mono: \"JetBrains Mono\", \"Cascadia Mono\", \"SFMono-Regular\", Menlo,\n                  Consolas, \"Liberation Mono\", \"Sarasa Mono SC\",\n                  \"Source Han Mono SC\", \"Noto Sans Mono CJK SC\", monospace;\n\n  \n  --sy-fs-3xs: 0.6875rem; --sy-fs-2xs: 0.75rem;  --sy-fs-xs: 0.8125rem;\n  --sy-fs-sm:  0.9375rem; --sy-fs-md:  1.0625rem; --sy-fs-lg:  1.25rem;\n  --sy-fs-xl:  1.5rem;    --sy-fs-2xl: 1.875rem;  --sy-fs-3xl: 2.375rem;\n  --sy-fs-4xl: 3rem;      --sy-fs-5xl: 3.75rem;\n\n  --sy-lh-body: 1.78; --sy-lh-tight: 1.15; --sy-lh-heading: 1.25;\n  --sy-lh-code: 1.6;  --sy-lh-caption: 1.5;\n\n  --sy-w-regular: 400; --sy-w-medium: 500; --sy-w-semibold: 600; --sy-w-bold: 700;\n  --sy-track-body: -0.003em; --sy-track-heading: -0.022em;\n  --sy-track-display: -0.03em; --sy-track-label: 0.14em;\n}\n\n\n:root {\n  --sy-sp-1: 4px;  --sy-sp-2: 8px;  --sy-sp-3: 12px; --sy-sp-4: 16px;\n  --sy-sp-5: 20px; --sy-sp-6: 24px; --sy-sp-8: 32px; --sy-sp-10: 40px;\n  --sy-sp-12: 48px; --sy-sp-16: 64px; --sy-sp-20: 80px; --sy-sp-24: 96px;\n  --sy-para-gap: var(--sy-sp-5); --sy-block-gap: var(--sy-sp-8);\n}\n\n\n:root {\n  --sy-r-xs: 2px; --sy-r-sm: 3px; --sy-r-md: 4px; --sy-r-lg: 6px; --sy-r-full: 999px;\n  --sy-shadow-1: 0 1px 2px light-dark(rgba(17,17,17,.07), rgba(0,0,0,.40));\n  --sy-shadow-2: 0 6px 24px light-dark(rgba(17,17,17,.12), rgba(0,0,0,.52));\n  --sy-shadow-3: 0 16px 48px light-dark(rgba(17,17,17,.16), rgba(0,0,0,.60));\n  --sy-z-base: 0; --sy-z-raised: 10; --sy-z-sticky: 100; --sy-z-toc: 110;\n  --sy-z-drawer: 200; --sy-z-modal: 300; --sy-z-toast: 400; --sy-z-tooltip: 500;\n}\n\n\n:root {\n  --sy-page-max: 1240px; --sy-measure: 700px; --sy-measure-wide: 980px;\n  --sy-toc-w: 220px; --sy-gutter: var(--sy-sp-12);\n  --sy-header-h: 60px; --sy-header-h-sm: 52px;\n}\n\n\n:root {\n  --sy-dur-fast: 120ms; --sy-dur-base: 200ms; --sy-dur-slow: 320ms;\n  --sy-ease: cubic-bezier(.2, .6, .3, 1);\n}\n\n\n*, *::before, *::after { box-sizing: border-box; }\nhtml {\n  -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth;\n  scroll-padding-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\nbody {\n  margin: 0; background: var(--sy-paper); color: var(--sy-ink);\n  font-family: var(--sy-font-body); font-size: var(--sy-fs-md);\n  line-height: var(--sy-lh-body); letter-spacing: var(--sy-track-body);\n  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;\n  text-rendering: optimizeLegibility;\n  font-variant-numeric: oldstyle-nums proportional-nums; overflow-wrap: break-word;\n}\n::selection { background: var(--sy-selection-bg); color: var(--sy-selection-ink); }\n:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 3px; border-radius: var(--sy-r-xs); }\n.sy-code__body[tabindex], .sy-table-wrap[tabindex], .sy-math[tabindex] { scrollbar-width: thin; }\n.sy-skip {\n  position: absolute; left: -9999px; top: 0; z-index: var(--sy-z-tooltip);\n  padding: var(--sy-sp-2) var(--sy-sp-4); background: var(--sy-surface);\n  color: var(--sy-ink); border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm);\n}\n.sy-skip:focus { left: var(--sy-sp-4); top: var(--sy-sp-2); }\n\n\n.sy-doc { margin: 0; }\n.sy-doc > * + * { margin-top: var(--sy-para-gap); }\n\n\n.sy-doc-head { border-bottom: 3px solid var(--sy-ink); padding-bottom: var(--sy-sp-8); margin-bottom: var(--sy-sp-12); }\n.sy-doc-head h1, .sy-doc h1 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); margin: 0; overflow-wrap: break-word;\n}\n.sy-doc-head h1 {\n  \n  font-size: 1.75rem; line-height: 1.32; letter-spacing: var(--sy-track-display);\n}\n.sy-doc-head__meta {\n  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sy-sp-2) var(--sy-sp-3);\n  margin-top: var(--sy-sp-5); font-size: var(--sy-fs-2xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-muted);\n}\n\n.sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4, .sy-doc h5, .sy-doc h6 {\n  font-family: var(--sy-font-display); font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); line-height: var(--sy-lh-heading);\n  letter-spacing: var(--sy-track-heading); margin: 0;\n  scroll-margin-top: calc(var(--sy-header-h) + var(--sy-sp-6));\n}\n.sy-doc h1 { font-size: 2rem; line-height: var(--sy-lh-tight); letter-spacing: var(--sy-track-display); }\n.sy-doc h2 { font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); }\n.sy-doc h3 { font-size: var(--sy-fs-2xl); }\n.sy-doc h4 { font-size: var(--sy-fs-xl); }\n.sy-doc h5 { font-size: var(--sy-fs-lg); }\n.sy-doc h6 { font-size: var(--sy-fs-md); color: var(--sy-ink-muted); }\n\n\n.sy-doc h2 { margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink); }\n.sy-doc h2 + * { margin-top: var(--sy-sp-4); }\n.sy-doc h3 { margin-top: var(--sy-sp-10); }\n.sy-doc h4 { margin-top: var(--sy-sp-8); }\n.sy-doc > h1:first-child { margin-top: 0; }\n.sy-doc p { margin: 0; }\n.sy-doc blockquote {\n  margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-3) var(--sy-sp-5);\n  border-left: 3px solid var(--sy-ink);\n  background: var(--sy-sunken);\n  color: var(--sy-ink-muted);\n}\n.sy-doc blockquote p { margin: 0; }\n.sy-doc blockquote p + p { margin-top: var(--sy-sp-2); }\n\n\n.sy-doc > p:first-child::first-letter {\n  float: left; font-family: var(--sy-font-display); font-size: 3.4em;\n  line-height: .82; font-weight: var(--sy-w-bold); color: var(--sy-ink);\n  padding: .08em .10em 0 0;\n}\n\n.sy-doc a {\n  color: var(--sy-accent); text-decoration: underline; text-decoration-thickness: 1px;\n  text-underline-offset: 3px;\n  text-decoration-color: color-mix(in srgb, var(--sy-accent) 40%, transparent);\n  transition: color var(--sy-dur-fast) var(--sy-ease), text-decoration-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-doc a:hover { color: var(--sy-accent-hover); text-decoration-color: currentColor; }\n.sy-doc a[rel~=\"external\"]::after {\n  content: \"\\2197\"; display: inline-block; margin-left: 2px; font-size: .85em; vertical-align: 1px; opacity: .6;\n}\n.sy-doc ul, .sy-doc ol { margin: 0; padding-left: 1.7em; }\n.sy-doc li { margin: var(--sy-sp-1) 0; }\n.sy-doc li > ul, .sy-doc li > ol { margin-top: var(--sy-sp-1); }\n.sy-doc ul { list-style: disc; }\n.sy-doc ul ul { list-style: circle; }\n.sy-doc ol { list-style: decimal; }\n.sy-doc ul li::marker, .sy-doc ol li::marker { color: var(--sy-ink-subtle); }\n.sy-doc ol li::marker { font-variant-numeric: tabular-nums; }\n.sy-doc hr { border: 0; border-top: 1px solid var(--sy-border); margin: var(--sy-sp-12) 0; }\n.sy-doc strong { font-weight: var(--sy-w-bold); }\n.sy-doc em { font-style: normal; color: var(--sy-ink-muted); } \n.sy-doc mark { background: var(--sy-accent-soft); color: var(--sy-ink); padding: .08em .24em; border-radius: var(--sy-r-xs); }\n.sy-doc img { max-width: 100%; height: auto; display: block; border-radius: var(--sy-r-sm); background: var(--sy-sunken); }\n.sy-doc figure { margin: var(--sy-block-gap) 0; }\n.sy-doc figcaption {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-doc :not(pre) > code {\n  font-family: var(--sy-font-mono); font-size: .87em; padding: .12em .34em;\n  border-radius: var(--sy-r-xs); background: var(--sy-sunken); border: 1px solid var(--sy-border); color: var(--sy-ink);\n}\n\n\n.sy-quote {\n  position: relative; margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-2) 0 var(--sy-sp-2) var(--sy-sp-6);\n  border-left: 4px solid var(--sy-ink); color: var(--sy-ink-muted);\n}\n.sy-quote::before {\n  content: \"\\201C\"; position: absolute; left: var(--sy-sp-3); top: -6px;\n  font-family: var(--sy-font-display); font-size: 2.4em; line-height: 1; color: var(--sy-border-strong);\n}\n.sy-quote > *:first-child { margin-top: 0; }\n.sy-quote > *:last-child  { margin-bottom: 0; }\n.sy-quote cite, .sy-quote .sy-quote__src {\n  display: block; margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs);\n  font-style: normal; letter-spacing: var(--sy-track-label); color: var(--sy-ink-subtle);\n}\n\n\n.sy-callout {\n  --_ink: var(--sy-ink); --_bg: var(--sy-sunken); --_bd: var(--sy-border);\n  display: flex; gap: var(--sy-sp-3); margin: var(--sy-block-gap) 0;\n  padding: var(--sy-sp-4) var(--sy-sp-5);\n  border: 1px solid var(--_bd); border-left-width: 4px; border-radius: var(--sy-r-md);\n  background: var(--_bg); color: var(--sy-ink); font-size: var(--sy-fs-sm); line-height: 1.72;\n}\n.sy-callout__icon { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 3px; color: var(--_ink); }\n.sy-callout__img  { flex: 0 0 auto; max-width: 40px; height: auto; }\n.sy-callout__body, .sy-callout__content { min-width: 0; flex: 1 1 auto; }\n.sy-callout__body > *, .sy-callout__content > * { margin: 0; }\n.sy-callout__body > * + *, .sy-callout__content > * + * { margin-top: var(--sy-sp-2); }\n.sy-callout__title {\n  font-weight: var(--sy-w-bold); color: var(--_ink);\n  letter-spacing: var(--sy-track-label); margin-bottom: var(--sy-sp-1) !important;\n}\n.sy-callout--note    { --_ink: var(--sy-note-ink);    --_bg: var(--sy-note-bg);    --_bd: var(--sy-note-border); }\n.sy-callout--info    { --_ink: var(--sy-info-ink);    --_bg: var(--sy-info-bg);    --_bd: var(--sy-info-border); }\n.sy-callout--tip     { --_ink: var(--sy-tip-ink);     --_bg: var(--sy-tip-bg);     --_bd: var(--sy-tip-border); }\n.sy-callout--success { --_ink: var(--sy-success-ink); --_bg: var(--sy-success-bg); --_bd: var(--sy-success-border); }\n.sy-callout--warning { --_ink: var(--sy-warning-ink); --_bg: var(--sy-warning-bg); --_bd: var(--sy-warning-border); }\n.sy-callout--error   { --_ink: var(--sy-error-ink);   --_bg: var(--sy-error-bg);   --_bd: var(--sy-error-border); }\n\n\n.sy-code {\n  margin: var(--sy-block-gap) 0; border: 1px solid var(--sy-border);\n  border-radius: var(--sy-r-md); background: var(--sy-sunken); overflow: hidden;\n}\n.sy-code__head {\n  display: flex; align-items: center; justify-content: space-between; gap: var(--sy-sp-3);\n  padding: var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-2) var(--sy-sp-4);\n  border-bottom: 1px solid var(--sy-border);\n  background: color-mix(in srgb, var(--sy-sunken) 65%, var(--sy-paper));\n}\n.sy-code__lang {\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-code__tools { display: flex; gap: var(--sy-sp-1); }\n.sy-code__btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  min-width: 28px; min-height: 28px; padding: 0 var(--sy-sp-2);\n  font: inherit; font-size: var(--sy-fs-3xs); color: var(--sy-ink-subtle);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-xs); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-code__btn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-code__btn[data-state=\"done\"] { color: var(--sy-success-ink); }\n.sy-code__btn svg { width: 13px; height: 13px; }\n.sy-code__body {\n  margin: 0; padding: var(--sy-sp-4); overflow-x: auto; overscroll-behavior-x: contain;\n  font-family: var(--sy-font-mono); font-size: var(--sy-fs-xs);\n  line-height: var(--sy-lh-code); tab-size: 2; color: var(--sy-ink);\n}\n.sy-code__body code { font: inherit; background: none; border: 0; padding: 0; }\n.sy-code--wrap .sy-code__body { white-space: pre-wrap; overflow-wrap: anywhere; }\n.sy-code--numbered .sy-code__body code { counter-reset: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line { display: block; counter-increment: sy-ln; }\n.sy-code--numbered .sy-code__body .sy-code__line::before {\n  content: counter(sy-ln); display: inline-block; width: 2.2em; margin-right: 1em;\n  text-align: right; color: var(--sy-ink-subtle); opacity: .6; user-select: none;\n}\n.hljs-comment, .hljs-quote { color: var(--sy-code-comment); font-style: normal; }\n.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--sy-code-keyword); }\n.hljs-string, .hljs-regexp, .hljs-addition { color: var(--sy-code-string); }\n.hljs-number, .hljs-symbol { color: var(--sy-code-number); }\n.hljs-title, .hljs-title.function_, .hljs-section { color: var(--sy-code-func); }\n.hljs-tag, .hljs-name { color: var(--sy-code-tag); }\n.hljs-attr, .hljs-attribute { color: var(--sy-code-attr); }\n.hljs-punctuation, .hljs-operator { color: var(--sy-code-punct); }\n.hljs-variable, .hljs-params { color: var(--sy-code-variable); }\n.hljs-deletion { color: var(--sy-code-deleted); }\n\n\n.sy-table-wrap {\n  margin: var(--sy-block-gap) 0; overflow-x: auto; overscroll-behavior-x: contain;\n  border: 1px solid var(--sy-border); border-radius: var(--sy-r-md); background: var(--sy-surface);\n}\n.sy-doc table, .sy-table-wrap table { width: 100%; border-collapse: collapse; font-size: var(--sy-fs-xs); line-height: 1.6; }\n.sy-doc th, .sy-doc td, .sy-table-wrap th, .sy-table-wrap td {\n  padding: var(--sy-sp-2) var(--sy-sp-3); text-align: left;\n  border-bottom: 1px solid var(--sy-border); vertical-align: top;\n}\n.sy-doc thead th, .sy-table-wrap thead th {\n  background: var(--sy-sunken); font-weight: var(--sy-w-bold); font-size: var(--sy-fs-3xs);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-ink-muted); white-space: nowrap; border-bottom: 2px solid var(--sy-ink);\n}\n.sy-doc tbody tr:nth-child(even), .sy-table-wrap tbody tr:nth-child(even) { background: var(--sy-stripe); }\n.sy-doc tbody tr:hover, .sy-table-wrap tbody tr:hover { background: var(--sy-stripe-strong); }\n.sy-doc tbody tr:last-child td, .sy-table-wrap tbody tr:last-child td { border-bottom: 0; }\n.sy-doc td[data-numeric=\"true\"], .sy-doc th[data-numeric=\"true\"],\n.sy-table-wrap td[data-numeric=\"true\"], .sy-table-wrap th[data-numeric=\"true\"] {\n  text-align: right; font-variant-numeric: tabular-nums;\n}\n\n\n.sy-figure { margin: var(--sy-block-gap) 0; }\n.sy-figure img {\n  width: 100%; border: 1px solid var(--sy-border); border-radius: var(--sy-r-sm);\n  background: var(--sy-sunken); box-shadow: var(--sy-shadow-1);\n}\n.sy-figure--plain img { border: 0; box-shadow: none; }\n.sy-figure__cap {\n  margin-top: var(--sy-sp-2); font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption);\n  color: var(--sy-ink-subtle); text-align: left; padding-left: var(--sy-sp-3); border-left: 2px solid var(--sy-accent);\n}\n.sy-img-fallback {\n  display: flex; flex-direction: column; align-items: center; justify-content: center;\n  gap: var(--sy-sp-2); min-height: 140px; padding: var(--sy-sp-6);\n  border: 1px dashed var(--sy-border-control); border-radius: var(--sy-r-md);\n  background: var(--sy-sunken); color: var(--sy-ink-subtle); font-size: var(--sy-fs-xs); text-align: center;\n}\n.sy-img-fallback svg { width: 28px; height: 28px; opacity: .55; }\n.sy-img-fallback__name { color: var(--sy-ink-muted); word-break: break-all; }\n\n\n.sy-math {\n  margin: var(--sy-block-gap) 0; padding: var(--sy-sp-5) var(--sy-sp-4);\n  overflow-x: auto; overscroll-behavior-x: contain; text-align: center;\n  background: var(--sy-sunken); border: 1px solid var(--sy-border);\n  border-left: 4px solid var(--sy-accent); border-radius: var(--sy-r-md); font-size: var(--sy-fs-md);\n}\n.sy-math--inline { display: inline-block; margin: 0; padding: 0 .35em; border: 0; background: none; text-align: left; }\n.sy-math .katex-display { margin: 0; }\n.sy-math .katex { font-size: 1.05em; }\n\n\n.sy-badge {\n  display: inline-flex; align-items: center; gap: 4px; height: 22px;\n  padding: 0 var(--sy-sp-2); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-label); text-transform: uppercase;\n  color: var(--sy-accent); background: var(--sy-accent-soft);\n  border: 1px solid var(--sy-accent-border); border-radius: var(--sy-r-full); white-space: nowrap;\n}\n.sy-badge--muted { color: var(--sy-ink-muted); background: var(--sy-sunken); border-color: var(--sy-border); }\n\n\n.sy-doc__block { margin: 0; }\n.sy-task { display: flex; align-items: flex-start; gap: var(--sy-sp-2); }\n.sy-task__box {\n  flex: 0 0 auto; width: 16px; height: 16px; margin-top: 4px;\n  display: inline-flex; align-items: center; justify-content: center;\n  border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-xs);\n  background: var(--sy-paper); color: transparent; font-size: 11px; line-height: 1;\n}\n.sy-task__box--checked { background: var(--sy-accent); border-color: var(--sy-accent); color: var(--sy-ink-invert); }\n.sy-task__box--checked::after { content: \"\\2713\"; }\n.sy-task:has(.sy-task__box--checked) > *:not(.sy-task__box) { color: var(--sy-ink-subtle); }\n.sy-footnotes {\n  margin-top: var(--sy-sp-16); padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-xs); color: var(--sy-ink-muted);\n}\n.sy-footnotes__hr { border: 0; border-top: 2px solid var(--sy-ink); margin: 0 0 var(--sy-sp-4); width: 48px; }\n.sy-footnotes__list { margin: 0; padding-left: 1.6em; }\n.sy-footnotes__list li { margin: var(--sy-sp-1) 0; }\n.sy-footnotes__ref {\n  font-size: .72em; vertical-align: super; color: var(--sy-accent); text-decoration: none; padding: 0 1px;\n}\n.sy-footnotes__ref:hover { text-decoration: underline; }\n\n\n.sy-header {\n  position: sticky; top: 0; z-index: var(--sy-z-sticky); height: var(--sy-header-h);\n  display: flex; align-items: center;\n  background: color-mix(in srgb, var(--sy-paper) 88%, transparent);\n  backdrop-filter: saturate(160%) blur(12px); -webkit-backdrop-filter: saturate(160%) blur(12px);\n  border-bottom: 1px solid transparent;\n  transition: border-color var(--sy-dur-base) var(--sy-ease);\n}\n.sy-header[data-scrolled=\"true\"] { border-bottom-color: var(--sy-border); }\n.sy-header__inner {\n  width: 100%; max-width: var(--sy-page-max); margin: 0 auto;\n  padding: 0 var(--sy-gutter); display: flex; align-items: center; gap: var(--sy-sp-4);\n}\n.sy-header__actions { display: flex; align-items: center; gap: var(--sy-sp-1); margin-left: auto; }\n.sy-iconbtn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 36px; height: 36px; padding: 0; color: var(--sy-ink-muted);\n  background: transparent; border: 1px solid transparent; border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease), color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-iconbtn:hover { background: var(--sy-accent-soft); color: var(--sy-accent); }\n.sy-iconbtn svg { width: 17px; height: 17px; }\n\n.sy-layout {\n  max-width: var(--sy-page-max); margin: 0 auto;\n  padding: var(--sy-sp-12) var(--sy-gutter) var(--sy-sp-24);\n  display: grid; grid-template-columns: minmax(0, 1fr) var(--sy-toc-w);\n  gap: var(--sy-sp-16); align-items: start;\n}\n\n.sy-main { grid-column: 1; grid-row: 1; min-width: 0; max-width: var(--sy-measure); }\n.sy-toc  { grid-column: 2; grid-row: 1; }\n.sy-toc {\n  position: sticky; top: calc(var(--sy-header-h) + var(--sy-sp-6)); z-index: var(--sy-z-toc);\n  max-height: calc(100vh - var(--sy-header-h) - var(--sy-sp-12));\n  overflow-y: auto; overscroll-behavior: contain; font-size: var(--sy-fs-xs);\n  scrollbar-width: thin; border-top: 2px solid var(--sy-ink); padding-top: var(--sy-sp-3);\n}\n.sy-toc__title {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-ink-subtle);\n}\n.sy-toc__list { list-style: none; margin: 0; padding: 0; }\n.sy-toc__list li { margin: 0; }\n.sy-toc__link {\n  display: block; padding: 6px var(--sy-sp-2) 6px var(--sy-sp-3);\n  margin-left: calc(var(--sy-toc-indent, 0) * 12px);\n  color: var(--sy-ink-muted); text-decoration: none;\n  border-left: 2px solid var(--sy-border); line-height: 1.45; overflow-wrap: anywhere;\n  transition: color var(--sy-dur-fast) var(--sy-ease), border-color var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-toc__link:hover { color: var(--sy-ink); }\n.sy-toc__link[aria-current=\"true\"] { color: var(--sy-accent); border-left-color: var(--sy-accent); font-weight: var(--sy-w-bold); }\n.sy-footer {\n  max-width: var(--sy-measure); margin: var(--sy-sp-16) auto 0;\n  padding-top: var(--sy-sp-6); border-top: 2px solid var(--sy-ink);\n  font-size: var(--sy-fs-2xs); line-height: var(--sy-lh-caption); color: var(--sy-ink-subtle);\n}\n.sy-footer__row { display: flex; flex-wrap: wrap; gap: var(--sy-sp-2) var(--sy-sp-4); }\n.sy-footer__meta { display: flex; flex-wrap: wrap; gap: var(--sy-sp-1) var(--sy-sp-3); }\n.sy-footer__sep { opacity: .5; }\n.sy-toc-toggle { display: none; }\n\n\n.sy-gate {\n  position: fixed; inset: 0; z-index: var(--sy-z-modal);\n  display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-6); background: var(--sy-paper);\n}\n.sy-gate[hidden] { display: none; }\n.sy-gate__card {\n  width: min(440px, 100%); padding: var(--sy-sp-10) var(--sy-sp-8);\n  background: var(--sy-surface); border: 1px solid var(--sy-border-control);\n  border-top: 4px solid var(--sy-ink); box-shadow: var(--sy-shadow-3);\n}\n.sy-gate__kicker {\n  margin: 0 0 var(--sy-sp-3); font-size: var(--sy-fs-3xs); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); text-transform: uppercase; color: var(--sy-accent);\n}\n.sy-gate__title {\n  margin: 0 0 var(--sy-sp-3); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight);\n  letter-spacing: var(--sy-track-display); color: var(--sy-ink);\n}\n.sy-gate__desc { margin: 0 0 var(--sy-sp-8); font-size: var(--sy-fs-sm); line-height: 1.7; color: var(--sy-ink-muted); }\n.sy-gate__fields { display: flex; gap: var(--sy-sp-2); margin: 0 0 var(--sy-sp-4); }\n.sy-gate__input {\n  flex: 1 1 0; min-width: 0; width: 100%; height: 60px; text-align: center;\n  font-family: var(--sy-font-mono); font-size: 26px; font-weight: var(--sy-w-bold);\n  color: var(--sy-ink); background: var(--sy-paper);\n  border: 1px solid var(--sy-border-control); border-bottom: 2px solid var(--sy-ink);\n  border-radius: var(--sy-r-sm); -moz-appearance: textfield;\n}\n.sy-gate__input::-webkit-inner-spin-button,\n.sy-gate__input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }\n.sy-gate__input:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 2px; }\n.sy-gate__error {\n  display: none; margin: 0 0 var(--sy-sp-4); font-size: var(--sy-fs-xs);\n  color: var(--sy-error-ink); min-height: 1.2em;\n}\n.sy-gate__error[data-show=\"true\"] { display: block; }\n.sy-gate__submit {\n  display: block; width: 100%; min-height: 44px; padding: var(--sy-sp-3) var(--sy-sp-6);\n  font: inherit; font-size: var(--sy-fs-sm); font-weight: var(--sy-w-bold);\n  letter-spacing: var(--sy-track-label); color: var(--sy-ink-invert);\n  background: var(--sy-accent); border: 1px solid var(--sy-accent);\n  border-radius: var(--sy-r-sm); cursor: pointer;\n  transition: background var(--sy-dur-fast) var(--sy-ease);\n}\n.sy-gate__submit:hover { background: var(--sy-accent-hover); }\n.sy-gate__notice {\n  margin: var(--sy-sp-5) 0 0; padding-top: var(--sy-sp-4);\n  border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-2xs);\n  line-height: 1.6; color: var(--sy-ink-subtle);\n}\n\n\n.sy-expired {\n  min-height: 70vh; display: flex; align-items: center; justify-content: center;\n  padding: var(--sy-sp-16) var(--sy-gutter); text-align: center;\n}\n.sy-expired__inner { max-width: 560px; }\n.sy-expired__code {\n  margin: 0 0 var(--sy-sp-4); font-family: var(--sy-font-mono);\n  font-size: var(--sy-fs-5xl); font-weight: var(--sy-w-bold);\n  line-height: 1; letter-spacing: var(--sy-track-display); color: var(--sy-accent);\n}\n.sy-expired__title {\n  margin: 0 0 var(--sy-sp-4); padding-top: var(--sy-sp-5);\n  border-top: 2px solid var(--sy-ink); font-family: var(--sy-font-display);\n  font-size: var(--sy-fs-3xl); line-height: var(--sy-lh-tight); color: var(--sy-ink);\n}\n.sy-expired__desc { margin: 0 0 var(--sy-sp-6); font-size: var(--sy-fs-sm); line-height: 1.75; color: var(--sy-ink-muted); }\n.sy-expired__contact {\n  margin: 0; padding: var(--sy-sp-4); background: var(--sy-sunken);\n  border-left: 4px solid var(--sy-accent); font-size: var(--sy-fs-xs);\n  line-height: 1.7; color: var(--sy-ink-muted); text-align: left; overflow-wrap: anywhere;\n}\n.sy-expired__notice { margin: var(--sy-sp-6) 0 0; font-size: var(--sy-fs-2xs); color: var(--sy-ink-subtle); line-height: 1.6; }\n\n\n@media (min-width: 1440px) {\n  :root { --sy-gutter: var(--sy-sp-16); }\n  .sy-doc-head h1 { font-size: 1.75rem; }\n}\n@media (max-width: 1439px) {\n  :root { --sy-toc-w: 200px; --sy-gutter: var(--sy-sp-8); }\n}\n@media (max-width: 1023px) {\n  :root { --sy-gutter: var(--sy-sp-6); --sy-header-h: var(--sy-header-h-sm); }\n  body { font-size: var(--sy-fs-sm); }\n  .sy-layout { grid-template-columns: minmax(0, 1fr); gap: var(--sy-sp-6); padding-top: var(--sy-sp-8); }\n  .sy-main { grid-column: 1; grid-row: 1; max-width: none; }\n  .sy-toc {\n    grid-column: 1; grid-row: 1; position: fixed; inset: 0 auto 0 0;\n    z-index: var(--sy-z-drawer); width: min(320px, 84vw); max-height: none;\n    padding: var(--sy-sp-6); background: var(--sy-surface);\n    border-right: 1px solid var(--sy-border); box-shadow: var(--sy-shadow-3);\n    transform: translateX(-100%);\n    transition: transform var(--sy-dur-base) var(--sy-ease); overflow-y: auto;\n  }\n  .sy-toc[data-open=\"true\"] { transform: translateX(0); }\n  .sy-toc-toggle {\n    display: inline-flex; align-items: center; gap: var(--sy-sp-2); min-height: 36px;\n    padding: 0 var(--sy-sp-3); font: inherit; font-size: var(--sy-fs-xs);\n    color: var(--sy-ink-muted); background: var(--sy-surface);\n    border: 1px solid var(--sy-border-control); border-radius: var(--sy-r-sm); cursor: pointer;\n  }\n  .sy-scrim {\n    position: fixed; inset: 0; z-index: calc(var(--sy-z-drawer) - 1);\n    background: var(--sy-overlay); opacity: 0; pointer-events: none;\n    transition: opacity var(--sy-dur-base) var(--sy-ease);\n  }\n  .sy-scrim[data-open=\"true\"] { opacity: 1; pointer-events: auto; }\n  .sy-doc-head h1 { font-size: 1.5rem; }\n  .sy-doc h1 { font-size: 1.75rem; }\n  .sy-doc h2 { font-size: var(--sy-fs-2xl); margin-top: var(--sy-sp-12); }\n  .sy-doc h3 { font-size: var(--sy-fs-xl); }\n  .sy-code__body { padding: var(--sy-sp-3); }\n}\n@media (max-width: 767px) {\n  :root { --sy-gutter: var(--sy-sp-5); }\n  body { line-height: 1.72; }\n  .sy-layout { padding-bottom: var(--sy-sp-16); }\n  .sy-doc-head h1, .sy-doc h1 { font-size: 1.5rem; letter-spacing: var(--sy-track-heading); }\n  .sy-doc h2 { font-size: var(--sy-fs-xl); margin-top: var(--sy-sp-8); }\n  .sy-doc h3 { font-size: var(--sy-fs-lg); margin-top: var(--sy-sp-6); }\n  .sy-doc > p:first-child::first-letter { font-size: 2.8em; }\n  .sy-doc figure, .sy-doc .sy-code, .sy-doc .sy-table-wrap, .sy-doc .sy-math {\n    margin-left: calc(var(--sy-gutter) * -1); margin-right: calc(var(--sy-gutter) * -1);\n  }\n  .sy-doc .sy-code, .sy-doc .sy-math { border-radius: 0; border-left: 0; border-right: 0; }\n  .sy-code__body { font-size: var(--sy-fs-3xs); }\n  .sy-callout { padding: var(--sy-sp-3); }\n  .sy-footer { margin-top: var(--sy-sp-12); }\n  .sy-gate__card { padding: var(--sy-sp-8) var(--sy-sp-6); }\n  .sy-gate__title { font-size: var(--sy-fs-2xl); }\n  .sy-expired__code { font-size: var(--sy-fs-4xl); }\n  .sy-expired__title { font-size: var(--sy-fs-2xl); }\n}\n@media (max-width: 479px) {\n  :root { --sy-gutter: var(--sy-sp-4); }\n  .sy-gate__input { height: 52px; font-size: 22px; }\n}\n@media (pointer: coarse) {\n  .sy-code__btn { min-width: 44px; min-height: 44px; }\n  .sy-iconbtn { width: 44px; height: 44px; }\n  .sy-toc-toggle { min-height: 44px; }\n  .sy-footnotes__ref { padding: 8px 4px; margin: -8px -4px; }\n}\n\n\n@media print {\n  @page { margin: 18mm 16mm; }\n  :root, :root[data-theme=\"dark\"] {\n    color-scheme: light;\n    --sy-paper: #FFFFFF; --sy-surface: #FFFFFF; --sy-sunken: #F6F6F4;\n    --sy-ink: #111111; --sy-ink-muted: #44443F; --sy-ink-subtle: #5F5F59;\n    --sy-border: #D8D7D2; --sy-border-control: #8A8A85; --sy-accent: #1B4DB1;\n    --sy-accent-soft: #EAF0FC;\n    --sy-code-comment: #6B6B66; --sy-code-keyword: #9B2C7A; --sy-code-string: #1E6E3C;\n    --sy-code-number: #135E9E; --sy-code-func: #8A5200; --sy-code-tag: #0E6636;\n    --sy-code-attr: #135E9E; --sy-code-punct: #4A4A45; --sy-code-variable: #111111;\n  }\n  html, body { background: #fff !important; color: #111; }\n  body { font-size: 10.5pt; line-height: 1.7; }\n  .sy-header, .sy-toc, .sy-toc-toggle, .sy-scrim, .sy-code__tools,\n  .sy-header__actions, .sy-skip, .sy-no-print, .sy-gate, .sy-expired { display: none !important; }\n  .sy-layout { display: block; max-width: none; padding: 0; }\n  .sy-main, .sy-footer { max-width: none; margin: 0; }\n  .sy-code, .sy-figure, .sy-table-wrap, .sy-callout, .sy-math, .sy-footnotes {\n    break-inside: avoid; page-break-inside: avoid;\n  }\n  .sy-code--long { break-inside: auto; page-break-inside: auto; }\n  .sy-code--long .sy-code__body { overflow: visible; white-space: pre-wrap; }\n  .sy-doc h1, .sy-doc h2, .sy-doc h3, .sy-doc h4 { break-after: avoid; page-break-after: avoid; }\n  .sy-doc img { max-width: 100% !important; break-inside: avoid; }\n  .sy-doc thead { display: table-header-group; }\n  .sy-doc tr { break-inside: avoid; }\n  .sy-doc hr { margin: 12pt 0; }\n  .sy-print-url a[href^=\"http\"]::after { content: \" (\" attr(href) \")\"; font-size: 9pt; color: #5F5F59; }\n}\n\n\n.sy-lazy { opacity: 0; transition: opacity var(--sy-dur-base) var(--sy-ease); }\n.sy-lazy[data-loaded=\"true\"] { opacity: 1; }\n@media (prefers-reduced-motion: reduce) {\n  html { scroll-behavior: auto; }\n  *, *::before, *::after {\n    animation-duration: .01ms !important; animation-iteration-count: 1 !important;\n    transition-duration: .01ms !important;\n  }\n}\n\n[data-no-toc] .sy-layout { grid-template-columns: minmax(0, 1fr); }\n[data-no-toc] :is(.sy-toc, .sy-toc-toggle) { display: none; }\n[data-no-toc] .sy-main { width: 100%; margin-inline: auto; }\n.sy-layout[data-tables] {\n  max-width: none; column-gap: var(--sy-sp-8);\n}\n.sy-layout[data-tables] .sy-main { width: 100%; max-width: none; margin-inline: auto; }\n.sy-layout[data-tables] .sy-doc > :is(p, ol, ul, blockquote, .sy-callout) { max-width: var(--sy-measure); }\n.sy-layout[data-tables] :is(.sy-db, .sy-table-wrap) {\n  width: min(100%, var(--table-width)); min-width: 0; margin-inline: auto;\n}\n.sy-layout[data-tables] .sy-doc > :is(.sy-doc-head, h1, h2, h3, h4, h5, h6, [data-type=\"NodeTable\"]) {\n  width: min(100%, var(--table-width)); margin-inline: auto;\n}\n.sy-layout[data-tables] .sy-doc > :is(p, ol, ul, blockquote, .sy-callout) {\n  margin-left: max(0px, (100% - var(--table-width)) / 2);\n  width: min(100%, var(--table-width));\n}\n.sy-layout[data-tables] [data-type=\"NodeTable\"] > div > .sy-table-wrap, .sy-layout[data-tables] .sy-db .sy-table-wrap {\n  width: 100%;\n}\n.sy-layout[data-tables] .sy-table-wrap table { width: 100%; table-layout: auto; }\n.sy-layout[data-tables] .sy-table-wrap :is(th,td) { min-width: 6rem; overflow-wrap: anywhere; }\n.sy-table-wrap caption { text-align: left; padding: 10px 14px; font-size: 16px; font-weight: 600; }\n.sy-db {\n  margin-block: 34px; font: 14px/1.5 var(--sy-font-body); letter-spacing: 0; font-variant-numeric: tabular-nums;\n  --db-control: 34px; --db-muted: var(--sy-ink-muted);\n}\n.sy-db [hidden] { display: none !important; }\n.sy-db-title { margin-bottom: 12px; font-size: 20px; font-weight: 650; letter-spacing: -.025em; }\n.sy-db .sy-table-wrap { margin-block: 0; border-radius: 8px; background: var(--sy-paper); }\n.sy-db .sy-table-wrap table { font-size: 14px; }\n.sy-db .sy-table-wrap td { max-width: 40rem; }\n.sy-db .sy-table-wrap :is(th, td) {\n  padding: 10px 14px; border-bottom: 1px solid var(--sy-border); border-right: 1px solid var(--sy-border);\n  vertical-align: middle; text-align: left; white-space: pre-line;\n}\n.sy-db .sy-table-wrap :is(th, td):last-child { border-right: none; }\n.sy-db .sy-table-wrap th {\n  font-size: 13px; font-weight: 550; letter-spacing: 0; text-transform: none; color: var(--db-muted);\n  background: var(--sy-surface); white-space: nowrap;\n}\n.sy-db .sy-table-wrap tbody tr:nth-child(even) { background: transparent; }\n.sy-db .sy-table-wrap tbody tr:hover { background: var(--sy-stripe); }\n.sy-db .sy-table-wrap td:first-child { font-weight: 550; }\n.sy-db .sy-table-wrap td[data-numeric], .sy-db .sy-table-wrap th[data-kind=\"number\"] { text-align: right; }\n.sy-db th[data-kind=\"number\"] button { justify-content: end; }\n.sy-db :is(td, .sy-db-value) img { max-width: 120px; max-height: 64px; display: inline-block; vertical-align: middle; }\n.sy-db td img.sy-db-cover { margin-right: 10px; height: 40px; width: 36px; object-fit: cover; }\n.sy-db [data-checked]::before { content: \"☐\"; font-size: 16px; margin-right: 5px; }\n.sy-db [data-checked=\"true\"]::before { content: \"☑\"; color: var(--sy-accent); }\n.sy-db-tag {\n  --tone: #646982; display: inline-block; margin: 2px 4px 2px 0; padding: 2px 8px;\n  background: color-mix(in srgb, var(--tone) 14%, var(--sy-paper));\n  color: color-mix(in srgb, var(--tone) 68%, var(--sy-ink)); border-radius: 5px;\n  font-size: 12.5px; font-weight: 550; line-height: 1.5; overflow-wrap: anywhere;\n}\n.sy-db-tag[data-color=\"1\"] { --tone: #2569ca; }\n.sy-db-tag[data-color=\"2\"] { --tone: #b16a0b; }\n.sy-db-tag[data-color=\"3\"] { --tone: #07875d; }\n.sy-db-tag[data-color=\"4\"] { --tone: #814ccc; }\n.sy-db-tag[data-color=\"5\"] { --tone: #b63a60; }\n.sy-db-tag[data-color=\"6\"] { --tone: #058098; }\n.sy-db-tag[data-color=\"7\"] { --tone: #c54623; }\n.sy-db-tools, .sy-db-actions, .sy-db-filter, .sy-db-condition, .sy-db-status {\n  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;\n}\n.sy-db-tools, .sy-db-status { justify-content: space-between; }\n.sy-db-tools { margin-bottom: 14px; row-gap: 12px; }\n.sy-db-actions, .sy-db-condition { min-width: 0; }\n.sy-db button, .sy-db select, .sy-db input {\n  font: inherit; font-size: 13px; line-height: 1.4; font-weight: 500; color: inherit;\n  background: var(--sy-paper); border: 1px solid var(--sy-border); border-radius: 6px;\n  padding: 6px 10px; min-height: var(--db-control); max-width: 100%; min-width: 0;\n}\n.sy-db select, .sy-db button { cursor: pointer; color: var(--db-muted); }\n.sy-db button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }\n.sy-db button:hover, .sy-db select:hover { background: var(--sy-stripe-strong); color: var(--sy-ink); }\n.sy-db :is(button,input,select):focus-visible { outline-offset: -2px; }\n.sy-db svg { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }\n.sy-db-tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; background: var(--sy-sunken); border-radius: 8px; }\n.sy-db-tabs button { border: 0; background: transparent; min-height: 30px; }\n.sy-db-tabs [aria-pressed=\"true\"] { background: var(--sy-paper); box-shadow: var(--sy-shadow-1); color: var(--sy-accent); }\n.sy-db-search { position: relative; flex: 1 1 146px; min-width: 120px; }\n.sy-db-search svg { position: absolute; top: calc(50% - 8px); left: 10px; color: var(--sy-ink-subtle); }\n.sy-db-search input { width: 100%; padding-left: 32px; font-weight: 400; }\n.sy-db-actions select { max-width: min(168px, 100%); }\n.sy-db-actions select[aria-label=\"Sort records\"]:has(option:first-child:checked) { width: 78px; }\n.sy-db-filters:not(:empty) { margin-bottom: 14px; display: grid; gap: 8px; }\n.sy-db-filter { background: var(--sy-surface); padding: 8px; border-radius: 8px; border: 1px solid var(--sy-border); }\n.sy-db-filter button, .sy-db-status button { border: 0; background: transparent; color: var(--sy-accent); margin-left: auto; }\n.sy-db-filter :is(input, select) { max-width: min(240px, 100%); }\n.sy-db .sy-table-wrap th:has(button) { padding: 0; }\n.sy-db th button {\n  padding: 10px 14px; border: 0; background: transparent; width: 100%; justify-content: start; border-radius: 0;\n}\n.sy-db [aria-sort] button { color: var(--sy-accent); }\n.sy-db [aria-sort=\"ascending\"] button::after { content: \"↑\"; }\n.sy-db [aria-sort=\"descending\"] button::after { content: \"↓\"; }\n.sy-db-status { font-size: 12.5px; color: var(--sy-ink-subtle); padding: 6px 2px 0; min-height: 40px; }\n.sy-db-empty { padding: 32px; text-align: center; color: var(--db-muted); }\n.sy-db-results[data-view=\"cards\"] {\n  display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width, 268px)), 1fr));\n}\n.sy-db-card { border: 1px solid var(--sy-border); border-radius: 10px; background: var(--sy-paper); min-width: 0; overflow-wrap: anywhere; box-shadow: var(--sy-shadow-1); }\n.sy-db-card .sy-db-image { width: 100%; height: auto; aspect-ratio: var(--card-ratio, 1.85); object-fit: var(--card-fit, cover); border-radius: 9px 9px 0 0; }\n.sy-db-details { display: flex; flex-direction: column; min-width: 0; gap: 9px; padding: 16px; }\n.sy-db-name { font-size: 16px; line-height: 1.35; letter-spacing: -.015em; }\n.sy-db-pair { display: grid; grid-template-columns: minmax(56px, 34%) 1fr; gap: 8px; align-items: baseline; font-size: 13px; }\n.sy-db-label { color: var(--sy-ink-subtle); font-size: 12px; }\n.sy-db-value { min-width: 0; white-space: pre-line; }\n[data-view=\"board\"] { display: flex; align-items: flex-start; gap: 14px; overflow-x: auto; padding-bottom: 12px; }\n.sy-db-lane { flex: 0 0 min(100%, 290px); min-width: 0; background: var(--sy-surface); padding: 10px; border-radius: 10px; }\n.sy-db-lane-title { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 4px 5px 12px; overflow-wrap: anywhere; }\n.sy-db-lane-title span { font-size: 12px; color: var(--sy-ink-subtle); font-weight: 500; }\n.sy-db-lane .sy-db-card + .sy-db-card { margin-top: 10px; }\n[data-view=\"list\"] .sy-db-card { display: flex; align-items: center; border: none; border-bottom: 1px solid var(--sy-border); border-radius: 0; box-shadow: none; }\n[data-view=\"list\"] .sy-db-details { flex: 1; flex-flow: row wrap; gap: 8px 22px; align-items: baseline; padding: 14px 10px; }\n[data-view=\"list\"] .sy-db-pair { display: flex; min-width: 0; }\n[data-view=\"list\"] .sy-db-name { flex: 1 1 220px; font-size: 14px; }\n[data-view=\"list\"] .sy-db-image { width: 48px; height: 48px; border-radius: 5px; }\n@media (max-width: 600px) {\n  .sy-db { --db-control: 38px; }\n  .sy-db-tabs { width: 100%; }\n  .sy-db-tabs button { flex: 1; min-height: 34px; padding: 5px; font-size: 12px; gap: 4px; }\n  .sy-db-actions { width: 100%; }\n  .sy-db-search { flex-basis: 100px; }\n  .sy-db-filter { display: grid; grid-template-columns: minmax(0, 1fr) auto; }\n  .sy-db-condition { grid-row: 2; grid-column: 1 / -1; }\n  .sy-db-condition > * { flex: 1 1 105px; }\n  .sy-db-filter button { grid-column: 2; grid-row: 1; }\n  [data-view=\"list\"] .sy-db-name { flex-basis: 100%; }\n}\n@media print {\n  .sy-db-tools, .sy-db-filters, .sy-db-status { display: none; }\n  .sy-layout[data-tables] .sy-table-wrap { break-inside: auto; overflow: visible; }\n  .sy-layout[data-tables] .sy-table-wrap :is(th,td) { min-width: 0; padding: 4px; font-size: 10px; white-space: normal; }\n  .sy-db th button { white-space: normal; padding: 0; }\n  .sy-db-card { break-inside: avoid; }\n  .sy-db-results[data-view=\"board\"] { flex-wrap: wrap; overflow: visible; }\n}\n";
+const PAGE_SKELETON = "<!DOCTYPE html>\n<html lang=\"en\"{{PAGE_ATTRS}} data-theme=\"auto\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<meta name=\"theme-color\" content=\"#FFFFFF\" media=\"(prefers-color-scheme: light)\">\n<meta name=\"theme-color\" content=\"#0E0E0F\" media=\"(prefers-color-scheme: dark)\">\n<meta name=\"referrer\" content=\"no-referrer-when-downgrade\">\n<meta name=\"sy-build\" content=\"{{BUILD_STAMP}}\">\n\n<title>{{DOC_TITLE}} · {{SITE_NAME}}</title>\n<meta name=\"description\" content=\"{{DOC_SUMMARY}}\">\n<meta name=\"author\" content=\"{{DOC_AUTHOR}}\">\n\n<meta property=\"og:type\" content=\"article\">\n<meta property=\"og:title\" content=\"{{DOC_TITLE}}\">\n<meta property=\"og:description\" content=\"{{DOC_SUMMARY}}\">\n<meta property=\"og:url\" content=\"{{PAGE_URL}}\">\n<meta name=\"twitter:card\" content=\"summary_large_image\">\n\n<style>\n{{PAGE_CSS}}\n</style>\n{{HEAD_RESOURCES}}\n</head>\n<body>\n\n<a class=\"sy-skip\" href=\"#sy-main\">Skip to content</a>\n\n<header class=\"sy-header\" data-scrolled=\"false\">\n  <div class=\"sy-header__inner\">\n    <button class=\"sy-toc-toggle\" type=\"button\" aria-controls=\"sy-toc\" aria-expanded=\"false\">\n      <svg width=\"15\" height=\"15\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" aria-hidden=\"true\">\n        <path d=\"M2.5 4h11M2.5 8h11M2.5 12h7\"/>\n      </svg>\n      Contents\n    </button>\n\n    <div class=\"sy-header__actions\">\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"toggle-theme\" title=\"Change theme\" aria-label=\"Change theme\">\n        <svg data-icon=\"theme\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <circle cx=\"8\" cy=\"8\" r=\"3.2\"/>\n          <path d=\"M8 1v1.6M8 13.4V15M15 8h-1.6M2.6 8H1M12.9 3.1l-1.1 1.1M4.2 11.8l-1.1 1.1M12.9 12.9l-1.1-1.1M4.2 4.2L3.1 3.1\"/>\n        </svg>\n      </button>\n\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"copy-link\" title=\"Copy link\" aria-label=\"Copy link\">\n        <svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <path d=\"M6.5 9.5a2.8 2.8 0 0 0 4 0l2-2a2.83 2.83 0 0 0-4-4l-1 1\"/>\n          <path d=\"M9.5 6.5a2.8 2.8 0 0 0-4 0l-2 2a2.83 2.83 0 0 0 4 4l1-1\"/>\n        </svg>\n      </button>\n\n      <button class=\"sy-iconbtn\" type=\"button\" data-action=\"print\" title=\"Print or save as PDF\" aria-label=\"Print\">\n        <svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">\n          <path d=\"M4.5 6V2h7v4M4.5 12H3a1 1 0 0 1-1-1V7.5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1h-1.5\"/>\n          <path d=\"M4.5 9.5h7V14h-7z\"/>\n        </svg>\n      </button>\n    </div>\n  </div>\n</header>\n\n<div class=\"sy-scrim\" data-open=\"false\" aria-hidden=\"true\"></div>\n\n<div class=\"sy-layout\"{{LAYOUT_ATTRS}}>\n\n  <main class=\"sy-main\" id=\"sy-main\" tabindex=\"0\" aria-label=\"Main content\">\n    <article class=\"sy-doc\">\n\n      <header class=\"sy-doc-head\">\n        <h1>{{DOC_TITLE}}</h1>\n        <p class=\"sy-doc-head__meta\">\n          <span>Updated {{UPDATED_AT}}</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>{{READ_MINUTES}} min read</span>\n        </p>\n      </header>\n\n      {{DOC_CONTENT}}\n\n    </article>\n\n    <footer class=\"sy-footer\" id=\"sy-footer\">\n      <div class=\"sy-footer__row\">\n        <div class=\"sy-footer__meta\">\n          <span>Last updated {{UPDATED_AT}}</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>{{WORD_COUNT}} characters</span>\n          <span class=\"sy-footer__sep\">·</span>\n          <span>{{FOOTER_BRAND}}</span>\n        </div>\n      </div>\n      <p style=\"margin:var(--sy-sp-4) 0 0\" id=\"sy-footer-note\">\n        {{FOOTER_NOTE}}\n      </p>\n    </footer>\n  </main>\n\n  <aside class=\"sy-toc\" id=\"sy-toc\" data-open=\"false\" aria-label=\"Contents\">\n    <p class=\"sy-toc__title\">Contents</p>\n    <ul class=\"sy-toc__list\">\n      {{TOC_ITEMS}}\n    </ul>\n  </aside>\n\n</div>\n\n<script>\n(function () {\n  var KEY = 'siyuan-share-theme';\n  var saved = null;\n  try { saved = localStorage.getItem(KEY); } catch (e) {}\n  var root = document.documentElement;\n  if (saved === 'light' || saved === 'dark') root.setAttribute('data-theme', saved);\n  else if (root.dataset.theme === 'auto') root.removeAttribute('data-theme');\n\n  document.addEventListener('click', function (e) {\n    var btn = e.target.closest('[data-action=\"toggle-theme\"]');\n    if (!btn) return;\n    var cur = root.getAttribute('data-theme');\n    var next = cur === 'dark' ? 'light' : (cur === 'light' ? '' : 'dark');\n    if (next) { root.setAttribute('data-theme', next); } else { root.removeAttribute('data-theme'); }\n    try { if (next) localStorage.setItem(KEY, next); else localStorage.removeItem(KEY); } catch (e) {}\n  });\n})();\n\n(function () {\n  var h = document.querySelector('.sy-header');\n  if (!h) return;\n  var onScroll = function () { h.setAttribute('data-scrolled', window.scrollY > 8 ? 'true' : 'false'); };\n  onScroll();\n  window.addEventListener('scroll', onScroll, { passive: true });\n})();\n\n(function () {\n  var toc = document.getElementById('sy-toc');\n  var scrim = document.querySelector('.sy-scrim');\n  var toggle = document.querySelector('.sy-toc-toggle');\n  if (!toc || !toggle) return;\n  function setOpen(v) {\n    toc.setAttribute('data-open', String(v));\n    if (scrim) scrim.setAttribute('data-open', String(v));\n    toggle.setAttribute('aria-expanded', String(v));\n  }\n  toggle.addEventListener('click', function () { setOpen(toc.getAttribute('data-open') !== 'true'); });\n  if (scrim) scrim.addEventListener('click', function () { setOpen(false); });\n  toc.addEventListener('click', function (e) { if (e.target.closest('a')) setOpen(false); });\n})();\n\n(function () {\n  document.addEventListener('click', function (e) {\n    var btn = e.target.closest('[data-action=\"copy-link\"]');\n    if (!btn) return;\n    var url = location.href;\n    var done = function () {\n      btn.setAttribute('data-state', 'done');\n      btn.style.color = 'var(--sy-success-ink)';\n      setTimeout(function () { btn.removeAttribute('data-state'); btn.style.color = ''; }, 1400);\n    };\n    if (navigator.clipboard && navigator.clipboard.writeText) {\n      navigator.clipboard.writeText(url).then(done, function () {});\n    } else {\n      var ta = document.createElement('textarea');\n      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';\n      document.body.appendChild(ta); ta.select();\n      try { document.execCommand('copy'); done(); } catch (e) {}\n      document.body.removeChild(ta);\n    }\n  });\n})();\n\n(function () {\n  document.addEventListener('click', function (e) {\n    if (e.target.closest('[data-action=\"print\"]')) window.print();\n  });\n})();\n</script>\n\n{{BODY_SCRIPTS}}\n</body>\n</html>\n";
 
 const DEFAULT_SETTINGS = {
   domain: "http://127.0.0.1:6806",
@@ -34,7 +40,9 @@ const DEFAULT_SETTINGS = {
   // local | vps | qiniu
   storageMode: "local",
   slugStyle: "auto",
-  slugPrefix: "",
+  slugPrefix: "views",
+  databaseMode: "auto",
+  tableWidth: "100%",
   slugHash: "on",
   merge: false,
   toc: true,
@@ -44,19 +52,19 @@ const DEFAULT_SETTINGS = {
   showUpdated: true,
   imageMode: "folder",
   imageLazy: true,
-  staticDir: "_static",
+  staticDir: "_views-static",
   autoCopyLink: true,
   autoOpenBrowser: false,
   notify: true,
   confirmOverwrite: true,
   singleFile: false,
-  probeDir: "_probe",
+  probeDir: "_views-probe",
   logLevel: "info",
   onboarded: false,
   password: "",
   linkFormat: "{domain}/{prefix}/{slug}/",
-  footerBrand: "由思源笔记导出",
-  footerNote: "本页面为静态快照，内容可能与源文档存在差异。",
+  footerBrand: "Published with SiYuan",
+  footerNote: "This snapshot may differ from the current document.",
   // v1.4 远程直传：把页面直接写到 VPS 上的思源（不再等 S3 同步）
   remotePublish: false,
   remoteBase: "",
@@ -99,7 +107,7 @@ const SVG_SHARE = '<svg class="b3-menu__icon" width="16" height="16" viewBox="0 
 const SVG_INFO = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4M8 4.8v.6"/></svg>';
 
 // 图片加载失败时的自绘兜底：不要用浏览器默认裂图 + alt 文字堆叠
-const IMG_ONERROR = "this.onerror=null;var n=this.getAttribute('data-name')||'';this.outerHTML='<div class=\"sy-img-fallback\"><svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"><rect x=\"1.5\" y=\"2.5\" width=\"13\" height=\"11\" rx=\"1.5\"/><path d=\"M1.5 10l3.5-3.5 3 3 3-2.5 3.5 3\"/><circle cx=\"5.5\" cy=\"5.5\" r=\"1\"/></svg><span>图片暂不可用</span><span class=\"sy-img-fallback__name\">'+n+'</span></div>'";
+const IMG_ONERROR = "this.onerror=null;var n=document.createElement('span');n.className='sy-img-fallback';n.textContent='Image unavailable '+(this.alt||'');this.replaceWith(n)";
 
 const KATEX_CDN = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/";
 const HIGHLIGHT_CDN = "https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/";
@@ -252,13 +260,13 @@ function postAPI(url, data, timeout) {
   return new Promise(function (resolve, reject) {
     let settled = false;
     const timer = setTimeout(function () {
-      if (!settled) { settled = true; reject(new Error("请求超时: " + url)); }
+      if (!settled) { settled = true; reject(new Error("Request timed out: " + url)); }
     }, timeout || 60000);
     const done = function (ok, value) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      ok ? resolve(value) : reject(new Error((value && value.msg) || "请求失败: " + url));
+      ok ? resolve(value) : reject(new Error((value && value.msg) || "Request failed: " + url));
     };
     try {
       fetchPost(url, data, function (res) { done(true, res); }, undefined, function (res) { done(false, res); });
@@ -287,7 +295,7 @@ async function getBytes(url, init) {
     try {
       const json = JSON.parse(decodeUtf8(bytes));
       if (json && typeof json.code !== "undefined" && json.code !== 0) {
-        jsonError = new Error(json.msg || "读取失败 " + url);
+        jsonError = new Error(json.msg || "Could not read " + url);
       }
     } catch (error) { /* 合法 JSON 文件解析失败时按原始字节返回 */ }
     if (jsonError) throw jsonError;
@@ -309,7 +317,7 @@ async function putBytes(path, content, isDir) {
   }
   const response = await postAPI("/api/file/putFile", form);
   if (!response || response.code !== 0) {
-    throw new Error((response && response.msg) || "写入失败 " + path);
+    throw new Error((response && response.msg) || "Write failed " + path);
   }
   return response;
 }
@@ -317,7 +325,7 @@ async function putBytes(path, content, isDir) {
 async function removePath(path) {
   const response = await postAPI("/api/file/removeFile", { path: path });
   if (!response || response.code !== 0) {
-    throw new Error((response && response.msg) || "删除失败 " + path);
+    throw new Error((response && response.msg) || "Delete failed " + path);
   }
   return response;
 }
@@ -377,7 +385,7 @@ async function remotePost(settings, apiPath, data, timeout) {
   }, timeout);
   if (!response.ok) throw new Error("HTTP " + response.status + " " + apiPath);
   const json = await response.json();
-  if (!json || json.code !== 0) throw new Error((json && json.msg) || ("远程接口失败: " + apiPath));
+  if (!json || json.code !== 0) throw new Error((json && json.msg) || ("Remote API failed: " + apiPath));
   return json;
 }
 
@@ -396,7 +404,7 @@ async function remotePutBytes(settings, path, content, isDir) {
   const response = await remoteFetch(settings, "/api/file/putFile", { method: "POST", body: form }, REMOTE_TIMEOUT);
   if (!response.ok) throw new Error("HTTP " + response.status + " " + path);
   const json = await response.json();
-  if (!json || json.code !== 0) throw new Error((json && json.msg) || ("远程写入失败 " + path));
+  if (!json || json.code !== 0) throw new Error((json && json.msg) || ("Remote write failed " + path));
   return json;
 }
 
@@ -494,7 +502,7 @@ async function hmacSha1Base64(key, text) {
     const signature = await crypto.subtle.sign("HMAC", cryptoKey, data);
     return bytesToBase64(new Uint8Array(signature));
   }
-  throw new Error("当前环境不支持 HMAC-SHA1");
+  throw new Error("HMAC-SHA1 is unavailable in this environment");
 }
 
 async function qiniuUploadToken(settings, key) {
@@ -622,7 +630,7 @@ async function listLocalFiles(path) {
 
 async function qiniuUploadTree(settings, localRoot) {
   const files = await listLocalFiles(localRoot);
-  if (!files.length) throw new Error("没有可上传的静态资源");
+  if (!files.length) throw new Error("No static assets to upload");
   for (const file of files) {
     const bytes = await getBytes("/api/file/getFile", {
       method: "POST",
@@ -729,7 +737,7 @@ function protectBadge(page, t) {
 }
 
 // 全局文案入口：i18n 未命中时回退到内置中文键名表
-let I18N_FALLBACK = {};
+const I18N_FALLBACK = {"menu.exportOne":"Share with Light Share Views","menu.exportMany":"Share {0} pages with Light Share Views","menu.currentDoc":"Share current document","menu.selectedDocs":"Export {0} selected documents","menu.manage":"Share pages console…","menu.verify":"Verify public links","menu.settings":"Plugin settings…","topbar.title":"Light Share Views","notice.public":"This page is public: anyone with the link can open it without signing in. Do not share sensitive content.","noDoc":"Open a document first, or right-click one in the document tree.","action.chooseFromTree":"Choose from document tree","action.close":"Close","action.cancel":"Cancel","action.save":"Save","action.continue":"Continue","action.retry":"Retry","progress.prepare":"Preparing export…","progress.exporting":"Exporting document content…","progress.images":"Writing images {0}/{1}…","progress.writing":"Generating page…","progress.long":"Many images: this may take a while","progress.veryLong":"Still working; you can cancel anytime","progress.cancel":"Cancel","progress.cancelled":"Cancelled. {0} image(s) were written.","progress.continue":"Continue generating","result.title":"Share page ready","result.copyLink":"Copy link","result.copied":"Copied","result.openPreview":"Open preview","result.openBrowser":"Open in browser","result.copyHtml":"Copy HTML source","result.exportHtml":"Download HTML file","result.regenerate":"Regenerate","result.partial":"Page created, but {0} images could not be written. Visitors will see placeholders; the link still works.","result.retryImages":"Retry writing images","result.stillShare":"Share anyway","result.viewLog":"View log","result.batchSummary":"{0} succeeded · {1} failed","result.copyAll":"Copy all links","result.retryFailed":"Retry failed only","error.title":"Generation failed","error.empty":"This document has no exportable content.","error.notFound":"Document not found; it may have been moved or deleted.","error.disk":"Failed to write data/public. Check the directory permissions.","error.exportUnknown":"Export failed: the kernel returned an error. The document may have been moved or deleted.","error.details":"View detailed log","error.reachability":"Public link unreachable. Make sure the reverse proxy forwards /public/ to SiYuan.","error.assets":"Shared assets could not be written; the page falls back to plain text without highlighting or math.","confirm.overwriteTitle":"This page already exists","confirm.overwriteBody":"{0} was generated {1}. Overwriting will show the new content to everyone with the link.","confirm.overwrite":"Overwrite (keep the same link)","confirm.newVersion":"Save as new version (create {0}, keep the old link)","confirm.deleteTitle":"Delete published page","confirm.deleteBody":"The page disappears from the public web immediately and existing links return 404. This cannot be undone.","confirm.deleteBtn":"Delete","confirm.renameTitle":"Rename link slug","confirm.renameBody":"The old link stops working immediately. Make sure you have notified anyone using it.","confirm.renameOld":"Old link: {0}","confirm.renameNew":"New link: {0}","confirm.cleanTitle":"Clean unregistered directories","confirm.cleanBody":"Delete unregistered public directories matching the current slug prefix. Manually placed files there will also be deleted. An empty prefix disables cleanup.","settings.title":"Light Share Views settings","settings.groupLink":"Public link","settings.domain":"Public domain","settings.prefix":"Path prefix","settings.linkHint":"Links look like {0}/<slug>/. The prefix must match your reverse proxy; changes do not migrate existing pages.","settings.groupSlug":"Link naming","settings.slugStyle":"Naming strategy","settings.slugPrefix":"Custom prefix","settings.slugHash":"Hash suffix","settings.slugHint":"Use lowercase letters, digits and hyphens. The default prefix keeps new pages separate from Light Share.","settings.groupContent":"Page content","settings.merge":"Merge child documents","settings.mergeHint":"When enabled, all child documents are appended to the page.","settings.toc":"Generate table of contents","settings.highlight":"Code highlighting","settings.math":"Math rendering","settings.theme":"Theme","settings.showUpdated":"Show update time","settings.groupAssets":"Images and assets","settings.imageMode":"Image handling","settings.imageModeHint":"Folder: smaller and cacheable. Inline: single file, but much larger.","settings.imageLazy":"Lazy-load images","settings.staticDir":"Shared assets directory","settings.groupBehavior":"Sharing behavior","settings.autoCopy":"Copy link automatically","settings.autoOpen":"Open browser automatically","settings.notify":"Notify on completion","settings.confirmOverwrite":"Confirm before overwrite","settings.singleFile":"Single-file mode (inline math and highlight scripts)","settings.singleFileHint":"Inlines math and highlight assets into the HTML for easy forwarding; the page grows significantly.","settings.groupDiag":"Diagnostics and cleanup","settings.probeDir":"Probe directory","settings.logLevel":"Log level","settings.clean":"Clean unregistered public directories","settings.rerunGuide":"Re-run first-use guide","settings.saved":"Settings saved","settings.opt.shared":"Shared","settings.opt.cdn":"CDN","settings.opt.off":"Off","settings.opt.folder":"Save to folder","settings.opt.inline":"Inline in HTML","settings.opt.auto":"Follow system","settings.opt.light":"Light","settings.opt.dark":"Dark","settings.opt.on":"On","settings.opt.short":"As short as possible","manage.title":"Share Pages Console","manage.search":"Search title or slug…","manage.all":"All","manage.copy":"Copy","manage.open":"Open","manage.rename":"Rename slug","manage.republish":"Regenerate","manage.delete":"Delete","manage.reachable":"Reachable","manage.unreachable":"Unreachable","manage.unknown":"Unknown","manage.republishAll":"Republish all","manage.verifyAll":"Verify public links","manage.empty":"No published pages yet.","manage.justNow":"just now","manage.minutesAgo":"{0} min ago","manage.hoursAgo":"{0} h ago","manage.daysAgo":"{0} d ago","guide.title":"Welcome to Light Share Views","guide.intro":"Turn a SiYuan document into a public web page that anyone can open without signing in.","guide.step":"Step {0}/3","guide.next":"Next","guide.skip":"Skip","guide.done":"Done","guide.testTitle":"Test the public link","guide.testBody":"A temporary page will be created and checked. It is deleted after the test.","guide.testing":"Testing…","guide.okTitle":"Public link works","guide.okBody":"Test page opened successfully: {0}　It has been deleted.","guide.nextSteps":"Now share your first document:\n1. Right-click any document in the tree\n2. Choose “Share page”\n3. The link is copied automatically","guide.tryIt":"Try it","guide.later":"Later","guide.warn":"Published pages are publicly accessible without login. Do not share sensitive content. Files live in data/public.","guide.fail404":"The domain responds but /public/ was not found. Configure the reverse proxy to forward /public/ to SiYuan.","guide.failTimeout":"Cannot reach {0}. Check the domain and server status.","guide.fail403":"Access to /public/ was denied. Check your reverse proxy access rules.","guide.skipContinue":"Skip and continue","slug.invalidChars":"Use lowercase letters, digits and hyphens only","slug.space":"Spaces are not allowed; use hyphens","slug.taken":"That slug is already taken","slug.ok":"Available","log.title":"Detailed log","settings.cleaned":"Cleaned {0} unregistered directories","manage.verify":"Check","protect.title":"Export with protection","protect.intro":"Set access restrictions for this document. After regeneration, the link follows these rules.","protect.passLegend":"Password","protect.password":"Access code (4 digits)","protect.passwordHint":"Leave empty for no password. Visitors must enter the correct code to read the content.","protect.passwordInvalid":"The code must be exactly 4 digits.","protect.disclaimer":"The code only hides the page. Anyone with the HTML can read its contents. Keep sensitive data out of the export.","settings.firstHint":"First time here? Confirm your domain and path prefix, then publish a document. This window will not open automatically; you can revisit it any time in plugin settings.","settings.guideEntryTitle":"Setup guide","settings.guideEntryBody":"Verify the public link works and finish the first-time setup.","settings.groupProtect":"Default protection","settings.passwordDefault":"Default access code","settings.protectHint":"Default password for new pages; change per page in the share panel, and re-publishing keeps the existing password. Shown as •••• when unchanged.","settings.opt.quick":"Quick duration","settings.opt.exact":"Exact time","manage.badgePassword":"Password","share.title":"Share this document","share.linkLabel":"Share link","share.copy":"Copy link","share.openBrowser":"Open in browser","share.qrTitle":"Scan to share","share.qrHint":"Scan to open on mobile.","share.permTitle":"Access permissions","share.passwordKeepHint":"Keep •••• to retain the current code; leave empty for no code; enter 4 digits to set a new one.","share.apply":"Apply to link","share.applied":"Applied: link unchanged; external access takes effect after sync to server.","settings.linkFormat":"URL format","settings.linkFormatHint":"Build the share URL from {domain}, {prefix} and {slug}, e.g. {domain}/{prefix}/{slug}/. Must contain {slug}; a trailing slash is added automatically.","settings.linkFormatInvalid":"The URL format must contain the {slug} placeholder.","settings.groupFooter":"Footer","settings.footerBrand":"Footer credit","settings.footerNote":"Footer note","settings.footerHint":"Credit appears at the end of the footer meta line; note appears on the second line. Leave empty to hide.","manage.footerTitle":"Footer text","manage.footerBrand":"Brand line","manage.footerNote":"Note line","manage.footerEmpty":"Leave empty to hide","manage.footerHint":"Saves and applies to all published pages (paused pages pick it up on resume); per-page defaults can also be edited in plugin settings.","manage.applyFooter":"Save and apply to all pages","manage.footerApplied":"Footer updated: {0} page(s) succeeded, {1} failed.","manage.openSettings":"Plugin settings","manage.pause":"Pause","manage.resume":"Resume","manage.paused":"Public access paused. Link kept.","manage.resuming":"Resuming…","manage.resumed":"Access restored. Link unchanged.","manage.resumeFail":"Source document not found; cannot resume.","manage.badgePaused":"Paused","settings.groupRemote":"Publishing & storage","settings.remotePublish":"Write directly to the remote SiYuan when publishing","settings.remoteBase":"Remote base URL (e.g. https://note.example.com)","settings.remoteToken":"API Token","settings.remoteHint":"VPS mode: also write to the remote SiYuan on publish so the public site updates immediately without waiting for sync. Copy the token from the remote SiYuan: Settings → About → API token.","settings.remoteTest":"Test remote connection","settings.remoteTesting":"Testing remote connection…","settings.remoteOk":"Remote connection OK, {0} notebook(s) visible.","settings.remoteFail":"Remote connection failed: {0}","settings.remoteNeedToken":"Fill in the remote base URL and API Token before enabling remote publish.","share.remoteOk":"The public page is up to date.","share.remoteFail":"The public page is not updated yet: {0} (the page was written locally; check the publish method and try again)","progress.cancelledNote":"The new page was not written; the previous version stays as is. Publish again to finish.","footer.applyTitle":"Apply footer to existing pages?","footer.applyBody":"Footer saved. Apply it to the {0} published page(s)?","footer.applyHint":"Each page is regenerated silently; slug and password stay unchanged. This may take a while.","footer.apply":"Apply to all pages","footer.later":"Later","footer.applying":"Applying footer…","remote.noBase":"Remote base URL is not configured","remote.timeout":"Remote request timed out","remote.unreachable":"Cannot reach remote SiYuan {0}: {1}","remote.stale":"The public page is still an old version","remote.verifyFail":"Cannot verify the public page version","error.timeout":"Processing timed out. The page may already be written; refresh or check the public version in the manager.","manage.refresh":"Refresh","manage.refreshed":"List refreshed","manage.publicBadge":"Public","settings.storageMode":"Publish method","settings.storageHint":"Local: write workspace only. VPS: write to remote SiYuan. Qiniu: upload static pages to Kodo. Change the public URL to the matching domain after switching.","settings.opt.local":"Local only","settings.opt.vps":"VPS (remote SiYuan)","settings.opt.qiniu":"Qiniu Kodo","settings.vpsSubhead":"VPS remote publish","settings.qiniuSubhead":"Qiniu Kodo object storage","settings.qiniuBucket":"Bucket","settings.qiniuAccessKey":"AccessKey","settings.qiniuSecretKey":"SecretKey","settings.qiniuRegion":"Storage region","settings.opt.regionZ0":"East China (z0)","settings.opt.regionZ1":"North China (z1)","settings.opt.regionZ2":"South China (z2)","settings.opt.regionNA0":"North America (na0)","settings.opt.regionAS0":"Southeast Asia (as0)","settings.qiniuHint":"Use a public-read bucket, a bound custom domain and index.html as the default document. Set the public URL to that domain.","settings.qiniuTest":"Test Qiniu upload","settings.qiniuTesting":"Uploading test file to Qiniu…","settings.qiniuOk":"Qiniu upload OK: {0}","settings.qiniuFail":"Qiniu upload failed: {0}","settings.qiniuNeedConfig":"Fill in Bucket, AccessKey and SecretKey before using Qiniu.","error.qiniuDelete":"Qiniu delete failed: ","error.qiniuRename":"Qiniu rename failed: ","settings.groupDatabase":"Databases and tables","settings.databaseMode":"Database view","settings.opt.follow":"Follow SiYuan","settings.opt.table":"Interactive table","settings.opt.cards":"Cards","settings.opt.list":"List","settings.opt.board":"Board","settings.opt.static":"Static table","settings.databaseHint":"Readers can filter and sort all exported records. Static tables work without JavaScript.","settings.tableWidth":"Maximum table width","settings.widthHint":"Use 100% for full width, or set a limit such as 1200px or 85%.","settings.widthInvalid":"Enter a width from 1% to 100% or a positive pixel value such as 1200px.","progress.databases":"Exporting database views…","error.database":"Cannot safely match a database to its exported table. Check the source view and try again.","error.databaseRead":"Could not read the active database view. Check that the database is available and try again.","settings.opt.inherit":"Use plugin settings","settings.opt.info":"Info","settings.opt.debug":"Debug","menu.file":"Export HTML file…","export.localHint":"Save an unprotected HTML file with local images embedded. This does not publish a page or change an existing link.","export.missing":"Downloaded the HTML file. Could not embed {0} local image(s)."};
 let tImpl = function (key) { return I18N_FALLBACK[key] || key; };
 function t(key) {
   const args = Array.prototype.slice.call(arguments, 1);
@@ -776,8 +784,8 @@ function wrapCodeBlocks(root, doc) {
     label.textContent = LANG_LABEL[lower] || String(lang || "text").toUpperCase();
     const tools = doc.createElement("div");
     tools.className = "sy-code__tools";
-    tools.appendChild(makeIconButton(doc, "toggle-wrap", "切换自动换行", SVG_WRAP));
-    tools.appendChild(makeIconButton(doc, "copy-code", "复制代码", SVG_COPY));
+    tools.appendChild(makeIconButton(doc, "toggle-wrap", "Toggle line wrapping", SVG_WRAP));
+    tools.appendChild(makeIconButton(doc, "copy-code", "Copy code", SVG_COPY));
     head.appendChild(label);
     head.appendChild(tools);
 
@@ -868,11 +876,248 @@ function wrapMath(root, doc) {
   });
 }
 
+// SiYuan replaces database blocks with ordinary HTML tables during export.
+// Keep the original block and its selected view together. Never serialize the
+// API response (it includes hidden fields, other views and filter definitions).
+const DATABASE_MODES = ["auto", "table", "cards", "list", "board", "static"];
+function tableWidth(value) {
+  const width = String(value || "").trim();
+  return /^(?:[1-9]\d?|100)%$|^[1-9]\d{0,4}px$/.test(width) ? width : "";
+}
+
+function parseContent(content) {
+  const doc = new DOMParser().parseFromString("<!doctype html><body><div id=\"ss-root\">" + content + "</div></body>", "text/html");
+  return doc.getElementById("ss-root");
+}
+
+async function databaseBlocks(root, docID, merge) {
+  const slots = Array.from(root.querySelectorAll('[data-type="NodeAttributeView"], [data-type="NodeTable"]'));
+  if (!slots.length) return [];
+  const docIDs = new Set([docID]);
+  if (merge) {
+    // Merged document headings keep their document IDs and title attributes.
+    root.querySelectorAll('[data-type="NodeHeading"][title][data-node-id]').forEach(h => docIDs.add(h.dataset.nodeId));
+  }
+  const sources = [];
+  const ordinary = new Set();
+  for (const id of docIDs) {
+    const response = await postAPI("/api/block/getBlockDOM", { id });
+    if (response.code !== 0 || !response.data || typeof response.data.dom !== "string") {
+      throw new Error(t("error.databaseRead"));
+    }
+    const original = parseContent(response.data.dom);
+    original.querySelectorAll('[data-type="NodeTable"]').forEach(el => ordinary.add(el.dataset.nodeId));
+    original.querySelectorAll('[data-type="NodeAttributeView"]').forEach(el => {
+      sources.push({ id: el.dataset.avId, blockID: el.dataset.nodeId, viewID: el.getAttribute("custom-sy-av-view") || "" });
+    });
+  }
+  // Real tables retain their IDs. Generated ones get fresh node IDs and
+  // have no original block attributes. A mismatch must never publish raw data.
+  const targets = slots.filter(el => el.dataset.type === "NodeAttributeView" ||
+    (!ordinary.has(el.dataset.nodeId) && !el.hasAttribute("updated") && !el.id));
+  if (sources.length !== targets.length) throw new Error(t("error.database"));
+  return sources.map((source, i) => {
+    const target = targets[i];
+    if (!source.id || !source.blockID || (target.dataset.avId && target.dataset.avId !== source.id)) {
+      throw new Error(t("error.database"));
+    }
+    return { source, target };
+  });
+}
+
+async function readDatabase(source, cancelled) {
+  // pageSize -1 uses the view's own limit. Fetch explicit pages, including
+  // the pages of visible groups. Multiple memberships share one table row.
+  const pageSize = 500;
+  const rows = new Map();
+  const buckets = new Map();
+  let first;
+  for (let page = 1; ; page++) {
+    if (cancelled()) throw new Error("cancelled");
+    const result = await postAPI("/api/av/renderAttributeView",
+      { ...source, page, pageSize, createIfNotExist: false }, 120000);
+    const data = result.data;
+    const view = data && data.view;
+    if (result.code !== 0 || !view || (source.viewID && data.viewID && data.viewID !== source.viewID)) {
+      throw new Error(t("error.databaseRead"));
+    }
+    if (!first) first = data;
+    if (first.viewID !== data.viewID) throw new Error(t("error.databaseRead"));
+    const grouped = Array.isArray(view.groups) && (view.groups.length || view.group);
+    const groups = grouped ? view.groups.filter(g => !g.groupHidden) : [view];
+    let more = false;
+    for (const group of groups) {
+      const items = group.rows || group.cards || [];
+      const count = group.rowCount ?? group.cardCount;
+      const key = grouped ? group.id || group.name : "";
+      if (!buckets.has(key)) buckets.set(key, new Set());
+      const seen = buckets.get(key);
+      const before = seen.size;
+      for (const item of items) {
+        if (!item.id) throw new Error(t("error.databaseRead"));
+        seen.add(item.id);
+        if (!rows.has(item.id)) rows.set(item.id, { item, groups: new Set() });
+        if (grouped) rows.get(item.id).groups.add(group.name || "Unassigned");
+      }
+      if (count != null ? seen.size < count : items.length >= pageSize) {
+        if (seen.size === before) throw new Error(t("error.databaseRead"));
+        more = true;
+      }
+    }
+    if (!more) break;
+  }
+  return { view: first.view, name: first.name, type: first.viewType, rows: Array.from(rows.values()) };
+}
+
+function databaseDate(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = n => String(n).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function databaseText(value) {
+  if (!value) return "";
+  if (value.hasRenderTemplate || value.renderedContent != null) return value.renderedContent || "";
+  const v = value[value.type];
+  if (value.mSelect?.length) return value.mSelect.map(o => o.content).join(", ");
+  if (!v || v.isNotEmpty === false) return "";
+  if (value.type === "checkbox") return v.checked ? "Checked" : "Unchecked";
+  if (value.type === "relation" || value.type === "rollup") return (v.contents || []).map(databaseText).filter(Boolean).join(", ");
+  if (value.type === "location") return v.name || v.originalInput || "";
+  if (value.type === "mAsset") return v.map(a => a.name || baseName(a.content)).join(", ");
+  if (v.formattedContent) return v.formattedContent;
+  if (["date", "created", "updated"].includes(value.type)) {
+    return databaseDate(v.content) + (v.hasEndDate && v.isNotEmpty2 ? " – " + databaseDate(v.content2) : "");
+  }
+  return String(v.content ?? "");
+}
+
+function databaseImage(doc, src, alt) {
+  if (!src || (!assetName(src.replace(/^\//, "")) && !/^https?:\/\//i.test(src))) return null;
+  const img = doc.createElement("img");
+  img.setAttribute("src", src);
+  img.alt = alt || "";
+  return img;
+}
+
+function fillDatabaseCell(cell, field, value, rowNumber) {
+  const doc = cell.ownerDocument;
+  if (field.type === "lineNumber") { cell.textContent = rowNumber; return; }
+  const text = databaseText(value);
+  cell.textContent = text;
+  if (!value || value.hasRenderTemplate || value.renderedContent != null) return;
+  const v = value[field.type];
+  if (value.mSelect && value.mSelect.length) {
+    cell.textContent = "";
+    for (const item of value.mSelect) {
+      const tag = doc.createElement("span");
+      tag.className = "sy-db-tag";
+      tag.dataset.color = String((Number(item.color) || 0) % 8);
+      tag.textContent = item.content;
+      cell.appendChild(tag);
+    }
+  } else if (field.type === "mAsset" && Array.isArray(v)) {
+    cell.textContent = "";
+    for (const asset of v) {
+      const name = asset.name || baseName(asset.content);
+      const image = asset.type === "image" && databaseImage(doc, asset.content, name);
+      cell.append(image || name);
+    }
+  } else if (field.type === "checkbox" && v) {
+    cell.dataset.checked = String(!!v.checked);
+  } else if (field.type === "number" && text && Number.isFinite(v?.content)) {
+    cell.dataset.value = String(v.content);
+    cell.dataset.numeric = "true";
+  } else if (["date", "created", "updated"].includes(field.type) && text && v) {
+    cell.dataset.value = databaseDate(v.content);
+  } else if (text && ((field.type === "url" && /^https?:\/\//i.test(text)) ||
+      (field.type === "email" && /^[^\s@]+@[^\s@]+$/.test(text)) ||
+      (field.type === "phone" && /^[+\d ()-]+$/.test(text)))) {
+    const link = doc.createElement("a");
+    link.href = (field.type === "email" ? "mailto:" : field.type === "phone" ? "tel:" : "") + text;
+    link.rel = "noopener noreferrer";
+    link.textContent = text;
+    cell.replaceChildren(link);
+  }
+}
+
+// The semantic table is both the no-JavaScript version and the only data
+// source for the interactive views. Only rendered, visible values leave SiYuan.
+function databaseTable(doc, snapshot) {
+  const { view, name, type, rows } = snapshot;
+  const fields = view.columns || view.fields;
+  if (!Array.isArray(fields)) throw new Error(t("error.databaseRead"));
+  const visible = fields.map((f, index) => ({ ...f, index })).filter(f => !f.hidden);
+  const section = doc.createElement("section");
+  section.className = "sy-db";
+  section.dataset.layout = ({ gallery: "cards", kanban: "board", list: "list" })[type] || "table";
+  section.setAttribute("aria-label", view.hideAttrViewName ? "Database" : name || "Database");
+  if (view.cardWidth) section.style.setProperty("--card-width", Math.max(160, Math.min(600, Number(view.cardWidth))) + "px");
+  if (view.cardAspectRatioValue) section.style.setProperty("--card-ratio", Number(view.cardAspectRatioValue));
+  if (view.fitImage) section.style.setProperty("--card-fit", "contain");
+  if (name && !view.hideAttrViewName) {
+    const title = doc.createElement("div");
+    title.className = "sy-db-title";
+    title.textContent = name;
+    section.appendChild(title);
+  }
+  if (!visible.length) {
+    section.append("No visible fields");
+    return section;
+  }
+  const table = doc.createElement("table");
+  const header = table.createTHead().insertRow();
+  for (const field of visible) {
+    const th = doc.createElement("th");
+    th.scope = "col";
+    th.dataset.kind = field.type;
+    th.textContent = field.name || (field.type === "block" ? "Name" : "Untitled");
+    header.appendChild(th);
+  }
+  const body = table.createTBody();
+  let rowNumber = 0;
+  for (const { item, groups } of rows) {
+    rowNumber++;
+    const tr = body.insertRow();
+    if (groups.size) tr.dataset.groups = JSON.stringify(Array.from(groups));
+    const cells = item.cells || item.values || [];
+    const byKey = new Map(cells.filter(c => c?.value?.keyID).map(c => [c.value.keyID, c.value]));
+    for (const field of visible) {
+      // Unkeyed values are positional in older kernels. Never substitute a
+      // different keyed field (it might be hidden) for an empty cell.
+      const positional = cells[field.index]?.value;
+      const value = byKey.get(field.id) || (positional?.keyID ? null : positional);
+      fillDatabaseCell(tr.insertCell(), field, value, rowNumber);
+    }
+    const cover = databaseImage(doc, item.coverURL, "");
+    if (cover) {
+      cover.className = "sy-db-cover";
+      tr.cells[0].prepend(cover);
+    }
+  }
+  section.appendChild(table);
+  if (!rows.length) section.append("No records");
+  return section;
+}
+
+async function prepareDatabases(root, docID, settings, cancelled) {
+  const blocks = await databaseBlocks(root, docID, settings.merge);
+  for (const { source, target } of blocks) {
+    const snapshot = await readDatabase(source, cancelled);
+    const caption = target.querySelector("caption");
+    if (caption && caption.textContent.trim() !== String(snapshot.name || "").trim()) throw new Error(t("error.database"));
+    target.replaceWith(databaseTable(root.ownerDocument, snapshot));
+  }
+  return blocks.length;
+}
+
 function wrapTables(root, doc) {
   Array.from(root.querySelectorAll("table")).forEach(function (table) {
     if (table.parentElement && table.parentElement.classList && table.parentElement.classList.contains("sy-table-wrap")) return;
     const wrapper = doc.createElement("div");
     wrapper.className = "sy-table-wrap";
+    wrapper.tabIndex = 0;
     table.parentNode.insertBefore(wrapper, table);
     wrapper.appendChild(table);
   });
@@ -884,7 +1129,7 @@ function sanitizeTree(root) {
   nodes.forEach(function (el) {
     if (!el || !el.classList) return;
     // 思源编辑器专用节点：属性条、悬浮工具、列表/任务标记（任务勾选框保留，后面会重映射）
-    if (el.classList.contains("protyle-attr") || el.classList.contains("protyle-icons")) { el.remove(); return; }
+    if (el.classList.contains("protyle-attr") || el.classList.contains("protyle-icons") || el.classList.contains("protyle-action__table")) { el.remove(); return; }
     if (el.classList.contains("protyle-action") && !el.classList.contains("protyle-action--task")) { el.remove(); return; }
     const isKernelUrl = function (value) { return /^\/assets\/|\/stage\/|\/appearance\//.test(String(value || "")); };
     Array.from(el.attributes || []).forEach(function (attr) {
@@ -1000,17 +1245,43 @@ function extractImageBlocks(root, doc) {
   });
 }
 
+function readExportedImage(folder, name) {
+  return getBytes("/api/file/getFile", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: "/temp/export/" + folder + "/assets/" + name })
+  });
+}
+
+function inlineImages(normalized, images) {
+  if (!Object.keys(images).length) return;
+  for (const img of normalized.root.querySelectorAll("img")) {
+    const name = assetName(img.getAttribute("src") || "");
+    if (images[name]) {
+      img.setAttribute("src", images[name]);
+      img.removeAttribute("data-src");
+    } else if (images[name] === null) {
+      img.replaceWith(img.alt || "Image unavailable");
+    }
+  }
+  normalized.html = normalized.root.innerHTML;
+}
+
 function prepareImages(root, settings) {
   const images = new Set();
   Array.from(root.querySelectorAll("img")).forEach(function (img) {
     const src = img.getAttribute("src") || "";
     if (!src) return;
     if (src.indexOf("assets/") === 0) {
-      const name = decodeURIComponent(src.slice(7).split(/[?#]/)[0]);
-      if (name && ASSET_NAME_RE.test(name)) images.add(name);
+      const name = assetName(src);
+      if (name) {
+        images.add(name);
+        img.setAttribute("src", "assets/" + encodeURIComponent(name));
+        img.removeAttribute("data-src");
+      }
       img.setAttribute("data-name", name || baseName(src));
     } else if (/^data:/.test(src)) {
-      img.setAttribute("data-name", "内嵌图片");
+      img.setAttribute("data-name", "Inline image");
     } else if (/^https?:\/\//.test(src)) {
       img.setAttribute("data-name", baseName(src));
     }
@@ -1030,7 +1301,7 @@ function buildToc(root, doc, settings) {
     return {
       id: id,
       level: Number(heading.tagName.substring(1)),
-      text: String(heading.textContent || "").trim() || "未命名标题"
+      text: String(heading.textContent || "").trim() || "Untitled heading"
     };
   });
 }
@@ -1051,12 +1322,9 @@ function markTasks(root) {
 }
 
 function normalizeContent(content, settings) {
-  const parser = new DOMParser();
-  const source = "<!doctype html><html><body><div id=\"ss-root\">" + String(content || "") + "</div></body></html>";
-  const parsed = parser.parseFromString(source, "text/html");
-  const root = parsed.getElementById("ss-root");
+  const root = typeof content === "string" ? parseContent(content) : content;
   if (!root) return { html: "", images: [], toc: [], words: 0 };
-
+  const parsed = root.ownerDocument;
   wrapCodeBlocks(root, parsed);
   convertCallouts(root, parsed);
   wrapMath(root, parsed);
@@ -1117,6 +1385,25 @@ function fontUrlsFromCss(css) {
   return names;
 }
 
+async function loadStageAssets(settings) {
+  const fonts = {};
+  const math = settings.math !== "off";
+  const css = math && await fetchFirstAvailable(STAGE_KATEX_CSS);
+  const katex = math && await fetchFirstAvailable(STAGE_KATEX_JS);
+  const mhchem = math && await fetchFirstAvailable(STAGE_MHCHEM);
+  const highlight = settings.highlight !== "off" && await fetchFirstAvailable(STAGE_HIGHLIGHT);
+  if (css) {
+    for (const font of fontUrlsFromCss(decodeUtf8(css.bytes))) {
+      const found = await fetchFirstAvailable(["/stage/protyle/js/katex/" + font, "/stage/build/lib/katex/" + font]);
+      if (found) fonts[font] = found.bytes;
+    }
+  }
+  return {
+    katexCssBytes: css?.bytes, katexJsBytes: katex?.bytes, mhchemBytes: mhchem?.bytes,
+    mhchemKnown: !!mhchem, highlightBytes: highlight?.bytes, fonts
+  };
+}
+
 // 首次发布时把高亮与公式资源写到 public/_static/，后续页面只写自己的正文和图片
 async function ensureSharedAssets(settings) {
   const root = "/data/public/" + settings.staticDir;
@@ -1135,48 +1422,30 @@ async function ensureSharedAssets(settings) {
           result.katexJsBytes = await getBytes(root + "/katex/katex.min.js", { method: "GET" });
           result.mhchemBytes = await getBytes(root + "/katex/mhchem.min.js", { method: "GET" });
           result.highlightBytes = await getBytes(root + "/highlight/highlight.min.js", { method: "GET" });
-        } catch (e) { /* 单文件模式所需字节读取失败时按无资源降级 */ }
+        } catch (e) { /* Continue without optional single-file resources. */ }
         result.mhchemKnown = !!result.mhchemBytes;
         return result;
       }
     }
   } catch (e) { /* 目录不存在时继续发布资源 */ }
 
-  const katexCss = await fetchFirstAvailable(STAGE_KATEX_CSS);
-  const katexJs = await fetchFirstAvailable(STAGE_KATEX_JS);
-  const mhchem = await fetchFirstAvailable(STAGE_MHCHEM);
-  const highlight = await fetchFirstAvailable(STAGE_HIGHLIGHT);
-
-  result.katexCssBytes = katexCss ? katexCss.bytes : null;
-  result.katexJsBytes = katexJs ? katexJs.bytes : null;
-  result.mhchemBytes = mhchem ? mhchem.bytes : null;
-  result.mhchemKnown = !!mhchem;
-  result.highlightBytes = highlight ? highlight.bytes : null;
-
+  // Populate the shared directory for future documents as well.
+  Object.assign(result, await loadStageAssets({}));
   try {
     await putBytes(root, "", true);
-    if (katexCss) {
+    if (result.katexCssBytes) {
       await putBytes(root + "/katex", "", true);
-      await putBytes(root + "/katex/katex.min.css", katexCss.bytes, false);
-      const cssText = decodeUtf8(katexCss.bytes);
-      const fonts = fontUrlsFromCss(cssText);
-      for (const font of fonts) {
-        const found = await fetchFirstAvailable([
-          "/stage/protyle/js/katex/" + font,
-          "/stage/build/lib/katex/" + font
-        ]);
-        if (found) {
-          result.fonts[font] = found.bytes;
-          await putBytes(root + "/katex/" + font, found.bytes, false);
-        }
+      await putBytes(root + "/katex/katex.min.css", result.katexCssBytes, false);
+      for (const [font, bytes] of Object.entries(result.fonts)) {
+        await putBytes(root + "/katex/" + font, bytes, false);
       }
       result.katex = true;
     }
-    if (katexJs) { await putBytes(root + "/katex/katex.min.js", katexJs.bytes, false); result.katex = true; }
-    if (mhchem) await putBytes(root + "/katex/mhchem.min.js", mhchem.bytes, false);
-    if (highlight) {
+    if (result.katexJsBytes) { await putBytes(root + "/katex/katex.min.js", result.katexJsBytes, false); result.katex = true; }
+    if (result.mhchemBytes) await putBytes(root + "/katex/mhchem.min.js", result.mhchemBytes, false);
+    if (result.highlightBytes) {
       await putBytes(root + "/highlight", "", true);
-      await putBytes(root + "/highlight/highlight.min.js", highlight.bytes, false);
+      await putBytes(root + "/highlight/highlight.min.js", result.highlightBytes, false);
       result.highlight = true;
     }
     await putBytes(root + "/manifest.json", JSON.stringify({
@@ -1303,7 +1572,7 @@ function gateScriptLines(gate, slug) {
   lines.push("        mask.setAttribute('role','dialog');");
   lines.push("        mask.setAttribute('aria-modal','true');");
   lines.push("        mask.setAttribute('aria-labelledby','sy-gate-title');");
-  lines.push("        mask.innerHTML = '<div class=\"sy-gate__card\"><p class=\"sy-gate__kicker\">Protected Article</p><h1 class=\"sy-gate__title\" id=\"sy-gate-title\">这是一篇受保护的分享</h1><p class=\"sy-gate__desc\">请输入发布者提供的 4 位数字密码，继续阅读本文。</p><div class=\"sy-gate__fields\"><input class=\"sy-gate__input\" type=\"text\" inputmode=\"numeric\" maxlength=\"4\" pattern=\"[0-9]*\" autocomplete=\"off\" aria-label=\"4 位数字访问密码\" placeholder=\"····\"></div><p class=\"sy-gate__error\" role=\"alert\" aria-live=\"assertive\"></p><button class=\"sy-gate__submit\" type=\"button\">解锁阅读</button></div>';");
+  lines.push("        mask.innerHTML = '<div class=\"sy-gate__card\"><p class=\"sy-gate__kicker\">Protected Article</p><h1 class=\"sy-gate__title\" id=\"sy-gate-title\">Enter your access code</h1><p class=\"sy-gate__desc\">Use the four-digit code provided by the publisher.</p><div class=\"sy-gate__fields\"><input class=\"sy-gate__input\" type=\"text\" inputmode=\"numeric\" maxlength=\"4\" pattern=\"[0-9]*\" autocomplete=\"off\" aria-label=\"Four-digit access code\" placeholder=\"····\"></div><p class=\"sy-gate__error\" role=\"alert\" aria-live=\"assertive\"></p><button class=\"sy-gate__submit\" type=\"button\">Unlock</button></div>';");
   lines.push("        document.body.appendChild(mask);");
   lines.push("        var input = mask.querySelector('.sy-gate__input');");
   lines.push("        var errBox = mask.querySelector('.sy-gate__error');");
@@ -1311,9 +1580,9 @@ function gateScriptLines(gate, slug) {
   lines.push("        var tryUnlock = function () {");
   lines.push("          var pin = input.value.replace(/\\D/g,'').slice(0,4);");
   lines.push("          input.value = pin;");
-  lines.push("          if (pin.length !== 4) { errBox.textContent = '请输入 4 位数字密码'; return; }");
+  lines.push("          if (pin.length !== 4) { errBox.textContent = 'Enter a four-digit access code.'; return; }");
   lines.push("          if (gateHashLocal(pin, gate.passSalt) === gate.passHash) { try { sessionStorage.setItem(passKey, gate.passHash); } catch(e) {} unlock(); }");
-  lines.push("          else { errBox.textContent = '密码错误，请重试'; input.value=''; input.focus(); }");
+  lines.push("          else { errBox.textContent = 'Incorrect code. Try again.'; input.value=''; input.focus(); }");
   lines.push("        };");
   lines.push("        input.addEventListener('input', function(){ input.value = input.value.replace(/\\D/g,'').slice(0,4); errBox.textContent=''; });");
   lines.push("        input.addEventListener('keydown', function(e){ if (e.key === 'Enter') tryUnlock(); });");
@@ -1324,6 +1593,267 @@ function gateScriptLines(gate, slug) {
   lines.push("    }");
   lines.push("    if (!gate.passHash) { window.__syGatePassed = true; }");
   return lines;
+}
+
+// Copied into interactive exports using Function#toString. Keep this function
+// self-contained: it runs offline, after the optional access code is entered.
+function enableDatabaseViews() {
+  const icons = {
+    table: "M3 4h18v16H3z M3 9h18M3 14h18M10 9v11",
+    cards: "M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z",
+    list: "M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1",
+    board: "M3 4h4v11H3zM10 4h4v16h-4zM17 4h4v8h-4z",
+    filter: "M3 5h18M6 12h12M9 19h6",
+    search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zM15 15l6 6",
+    close: "M6 6l12 12M6 18L18 6"
+  };
+  function element(tag, parent, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = "sy-db-" + cls;
+    if (text != null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function icon(parent, name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", icons[name]);
+    svg.appendChild(path);
+    parent.prepend(svg);
+  }
+  function button(parent, text, glyph, click) {
+    const btn = element("button", parent, "", text);
+    btn.type = "button";
+    btn.onclick = click;
+    if (glyph) icon(btn, glyph);
+    return btn;
+  }
+  function select(parent, label, choices, change) {
+    const input = element("select", parent);
+    input.setAttribute("aria-label", label);
+    for (const [value, text] of choices) input.add(new Option(text, value));
+    input.onchange = change;
+    return input;
+  }
+  const lower = text => String(text).toLocaleLowerCase().trim();
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  document.querySelectorAll(".sy-db").forEach(section => {
+    const wrap = section.querySelector(".sy-table-wrap");
+    if (!wrap || section.dataset.ready) return;
+    const table = wrap.querySelector("table");
+    const body = table.tBodies[0];
+    if (!body || !body.rows.length) return;
+    const columns = Array.from(table.tHead.rows[0].cells, th => ({
+      th, name: th.textContent, kind: th.dataset.kind
+    }));
+    const primary = Math.max(0, columns.findIndex(c => c.kind === "block"));
+    const fieldOptions = columns.map((c, i) => [i, c.name]);
+    const records = Array.from(body.rows, row => {
+      const cells = Array.from(row.cells, td => {
+        const tags = Array.from(td.querySelectorAll(".sy-db-tag"), t => t.textContent);
+        const text = tags.length ? tags.join(", ") : td.textContent.trim() || td.querySelector("img[alt]")?.alt || "";
+        return { td, text, tags, value: td.dataset.value ?? text };
+      });
+      return { row, cells, words: lower(cells.map(c => c.text).join(" ")), groups: JSON.parse(row.dataset.groups || "[]") };
+    });
+    let mode = document.documentElement.dataset.databaseMode;
+    if (mode === "auto") mode = section.dataset.layout;
+    const tools = element("div", null, "tools");
+    wrap.before(tools);
+    const tabs = element("div", tools, "tabs");
+    tabs.setAttribute("role", "group");
+    tabs.setAttribute("aria-label", "View");
+    const views = ["table", "cards", "list", "board"];
+    const buttons = views.map(key => button(tabs, key[0].toUpperCase() + key.slice(1), key, () => {
+      mode = key;
+      render();
+    }));
+    const actions = element("div", tools, "actions");
+    const searchBox = element("label", actions, "search");
+    icon(searchBox, "search");
+    const search = element("input", searchBox);
+    search.type = "search";
+    search.placeholder = "Search…";
+    search.setAttribute("aria-label", "Search records");
+    search.oninput = render;
+    const filterButton = button(actions, "Filter", "filter", addFilter);
+    const sorts = [["", "Sort"]];
+    columns.forEach(({ name }, i) => sorts.push([i + ":1", name + " ↑"], [i + ":-1", name + " ↓"]));
+    const sort = select(actions, "Sort records", sorts, render);
+    const groupOptions = fieldOptions.slice();
+    if (records.some(r => r.groups.length)) groupOptions.unshift(["source", "SiYuan groups"]);
+    const groupBy = select(actions, "Group board by", groupOptions, render);
+    groupBy.title = "Group board by";
+    if (groupOptions[0][0] !== "source") {
+      const choice = columns.findIndex(c => ["select", "mSelect", "checkbox"].includes(c.kind));
+      groupBy.selectedIndex = choice >= 0 ? choice : Math.min(1, columns.length - 1);
+    }
+    const filters = element("div", null, "filters");
+    wrap.before(filters);
+    const entries = new Set();
+    const results = element("div", section, "results");
+    const empty = element("div", section, "empty", "No matching records");
+    const footer = element("div", section, "status");
+    const count = element("span", footer);
+    count.setAttribute("role", "status");
+    const reset = button(footer, "Reset", "", () => {
+      search.value = sort.value = "";
+      entries.clear();
+      filters.replaceChildren();
+      render();
+    });
+    columns.forEach(({ th, name }, i) => {
+      th.textContent = "";
+      button(th, name, "", () => {
+        sort.value = sort.value === i + ":1" ? i + ":-1" : sort.value === i + ":-1" ? "" : i + ":1";
+        render();
+      });
+    });
+
+    function addFilter() {
+      const line = element("div", filters, "filter");
+      let op, input;
+      const field = select(line, "Filter field", fieldOptions, configure);
+      const controls = element("div", line, "condition");
+      const remove = button(line, "", "close", () => {
+        entries.delete(matches);
+        line.remove();
+        render();
+        filterButton.focus();
+      });
+      remove.setAttribute("aria-label", "Remove filter");
+      function configure() {
+        controls.replaceChildren();
+        const kind = columns[field.value].kind;
+        const date = ["date", "created", "updated"].includes(kind);
+        const number = ["number", "lineNumber"].includes(kind);
+        const options = ["select", "mSelect", "checkbox"].includes(kind);
+        const operators = [["is", "is"], ["not", "is not"]];
+        if (number || date) operators.push(["lt", date ? "before" : "less than"], ["gt", date ? "after" : "greater than"]);
+        else if (!options) operators.unshift(["contains", "contains"], ["excludes", "does not contain"]);
+        operators.push(["empty", "is empty"], ["filled", "is not empty"]);
+        op = select(controls, "Filter operator", operators, () => {
+          input.hidden = ["empty", "filled"].includes(op.value);
+          render();
+        });
+        if (options) {
+          const values = new Set();
+          records.forEach(record => {
+            const c = record.cells[field.value];
+            for (const item of c.tags.length ? c.tags : [c.text]) if (item) values.add(item);
+          });
+          input = select(controls, "Filter value", [["", "Choose…"], ...Array.from(values).sort(collator.compare).map(v => [v, v])], render);
+        } else {
+          input = element("input", controls);
+          input.type = date ? "date" : number ? "number" : "text";
+          if (number) input.step = "any";
+          input.placeholder = "Value";
+          input.setAttribute("aria-label", "Filter value");
+          input.oninput = render;
+        }
+        render();
+      }
+      function matches(record) {
+        const c = record.cells[field.value];
+        if (op.value === "empty") return !c.text;
+        if (op.value === "filled") return !!c.text;
+        const term = lower(input.value);
+        if (!term) return true;
+        if (op.value === "contains") return lower(c.text).includes(term);
+        if (op.value === "excludes") return !lower(c.text).includes(term);
+        const num = input.type === "number";
+        const a = num ? Number(c.value) : lower(c.value);
+        const b = num ? Number(term) : term;
+        if (op.value === "lt") return !!c.text && a < b;
+        if (op.value === "gt") return !!c.text && a > b;
+        const equal = c.tags.length ? c.tags.some(v => lower(v) === term) : !!c.text && a === b;
+        return op.value === "not" ? !equal : equal;
+      }
+      entries.add(matches);
+      configure();
+      field.focus();
+    }
+
+    function card(record, parent) {
+      const card = element("div", parent, "card");
+      const cover = record.row.querySelector(".sy-db-cover") || record.row.querySelector("img");
+      if (cover) {
+        const img = cover.cloneNode();
+        img.className = "sy-db-image";
+        card.appendChild(img);
+      }
+      const details = element("div", card, "details");
+      const title = element("strong", details, "name");
+      if (!record.cells[primary].text) title.textContent = "Untitled";
+      else title.textContent = record.cells[primary].text;
+      record.cells.forEach(({ td }, i) => {
+        if (i === primary) return;
+        const value = td.cloneNode(true);
+        value.querySelectorAll(".sy-db-cover").forEach(img => img.remove());
+        if (cover && value.querySelector("img")?.getAttribute("src") === cover.getAttribute("src")) value.querySelector("img").remove();
+        if (!value.textContent && !value.querySelector("img")) return;
+        const pair = element("div", details, "pair");
+        element("span", pair, "label", columns[i].name);
+        const display = element("span", pair, "value");
+        if (td.dataset.checked) display.dataset.checked = td.dataset.checked;
+        display.append(...Array.from(value.childNodes));
+      });
+    }
+
+    function render() {
+      const term = lower(search.value);
+      const active = Array.from(entries);
+      const matches = records.filter(r => (!term || r.words.includes(term)) && active.every(test => test(r)));
+      const [index, direction] = sort.value.split(":");
+      if (sort.value) {
+        const numeric = ["number", "lineNumber"].includes(columns[index].kind);
+        matches.sort((l, r) => {
+          const a = l.cells[index].value, b = r.cells[index].value;
+          if (!a || !b) return Number(!a) - Number(!b);
+          return direction * (numeric ? Number(a) - Number(b) : collator.compare(a, b));
+        });
+      }
+      columns.forEach(({ th }, i) => {
+        if (String(i) === index) th.setAttribute("aria-sort", direction === "1" ? "ascending" : "descending");
+        else th.removeAttribute("aria-sort");
+      });
+      buttons.forEach((btn, i) => btn.setAttribute("aria-pressed", String(mode === views[i])));
+      groupBy.hidden = mode !== "board";
+      wrap.hidden = mode !== "table";
+      results.hidden = mode === "table" || !matches.length;
+      results.dataset.view = mode;
+      results.replaceChildren();
+      if (mode === "table") {
+        const fragment = document.createDocumentFragment();
+        matches.forEach(r => fragment.appendChild(r.row));
+        body.replaceChildren(fragment);
+      } else if (mode === "board") {
+        const lanes = new Map();
+        matches.forEach(record => {
+          const c = record.cells[groupBy.value];
+          const groups = c ? (c.tags.length ? c.tags : [c.text || "Unassigned"]) : record.groups;
+          for (const name of groups) {
+            if (!lanes.has(name)) lanes.set(name, []);
+            lanes.get(name).push(record);
+          }
+        });
+        for (const [name, rows] of lanes) {
+          const lane = element("div", results, "lane");
+          const heading = element("div", lane, "lane-title", name);
+          element("span", heading, "", rows.length);
+          rows.forEach(r => card(r, lane));
+        }
+      } else matches.forEach(r => card(r, results));
+      empty.hidden = !!matches.length;
+      count.textContent = (matches.length === records.length ? records.length : matches.length + " of " + records.length) +
+        (records.length === 1 ? " record" : " records");
+      reset.hidden = !entries.size && !search.value && !sort.value;
+    }
+    section.dataset.ready = "true";
+    render();
+  });
 }
 
 function pageRuntimeScript(useKatex, useHighlight, pageUrl, gate, slug) {
@@ -1367,6 +1897,7 @@ function pageRuntimeScript(useKatex, useHighlight, pageUrl, gate, slug) {
     useKatex
       ? "    if (window.katex) { document.querySelectorAll('[data-type=\"math-block\"], [data-type=\"inline-math\"], [data-subtype=\"math\"]').forEach(function (el) { try { window.katex.render(el.getAttribute('data-content') || el.textContent || '', el, { displayMode: el.getAttribute('data-type') !== 'inline-math', throwOnError: false }); } catch (err) {} }); }"
       : "",
+    "    if (window.__syDatabaseViews) window.__syDatabaseViews();",
     "    if (location.protocol === 'file:') { document.documentElement.setAttribute('data-offline', 'true'); }",
     "    };",
     "    window.__syGate = " + (gate ? "true" : "false") + ";"
@@ -1451,7 +1982,7 @@ function qrChooseVersion(byteLength) {
 function qrMatrix(text) {
   const data = qrUtf8Bytes(text);
   const ver = qrChooseVersion(data.length);
-  if (ver < 0) throw new Error("QR 内容过长");
+  if (ver < 0) throw new Error("Link too long for a QR code");
   const countBits = ver <= 9 ? 8 : 16;
   const bits = [];
   let bitLen = 0;
@@ -1693,7 +2224,7 @@ function qrSvg(text, scale) {
     }
   }
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + " " + dim + '" width="' + px + '" height="' + px +
-    '" shape-rendering="crispEdges" role="img" aria-label="分享链接二维码"><rect width="' + dim + '" height="' + dim +
+    '" shape-rendering="crispEdges" role="img" aria-label="Share link QR code"><rect width="' + dim + '" height="' + dim +
     '" fill="#FFFFFF"/><g fill="#0E0E0F">' + rects + "</g></svg>";
 }
 
@@ -1715,10 +2246,20 @@ function renderPage(options) {
   const bodyContent = options.gated
     ? '<template id="sy-gated-content">' + options.content + "</template>"
     : options.content;
+  const mode = DATABASE_MODES.includes(options.databaseMode) ? options.databaseMode : "auto";
+  const interactive = options.hasDatabase && mode !== "static";
+  const attrs = (options.tocHtml ? "" : ' data-no-toc') +
+    (interactive ? ' data-database-mode="' + mode + '"' : "");
+  const width = tableWidth(options.tableWidth) || "100%";
+  const databaseScript = interactive
+    ? "<script>window.__syDatabaseViews = " + enableDatabaseViews.toString() + ";<\/script>\n" : "";
   const replacements = [
+    ["{{PAGE_CSS}}", PAGE_CSS],
+    ["{{PAGE_ATTRS}}", attrs],
+    ["{{LAYOUT_ATTRS}}", options.hasTable ? ' data-tables style="--table-width:' + width + '"' : ""],
     ["{{DOC_TITLE}}", esc(options.title)],
-    ["{{SITE_NAME}}", "轻态分享"],
-    ["{{DOC_SUMMARY}}", esc(options.summary)],
+    ["{{SITE_NAME}}", "Light Share Views"],
+    ["{{DOC_SUMMARY}}", options.gated ? "" : esc(options.summary)],
     ["{{DOC_AUTHOR}}", esc(options.author)],
     ["{{PAGE_URL}}", esc(options.pageUrl)],
     ["{{NOTEBOOK_NAME}}", esc(options.notebook)],
@@ -1728,16 +2269,15 @@ function renderPage(options) {
     ["{{WORD_COUNT}}", String(options.words)],
     ["{{TOC_ITEMS}}", options.tocHtml],
     ["{{HEAD_RESOURCES}}", options.head],
-    ["{{BODY_SCRIPTS}}", options.scripts],
+    ["{{BODY_SCRIPTS}}", databaseScript + (options.scripts || "")],
     ["{{DOC_CONTENT}}", bodyContent],
     ["{{FOOTER_BRAND}}", esc(options.footerBrand || "")],
     ["{{FOOTER_NOTE}}", esc(options.footerNote || "")],
     ["{{BUILD_STAMP}}", esc(options.buildStamp || "")]
   ];
-  replacements.forEach(function (pair) {
-    // 使用函数式替换，避免正文里的 $& / $' 被当成替换模式
-    html = html.split(pair[0]).join(pair[1]);
-  });
+  // Substitute once so placeholder-like values in a database stay literal.
+  const values = new Map(replacements);
+  html = html.replace(/\{\{[A-Z_]+\}\}/g, key => values.get(key) ?? "");
   html = html.replace(/data-theme="auto"/, 'data-theme="' + esc(options.theme) + '"');
   return html;
 }
@@ -1763,7 +2303,6 @@ class StaticSharePlugin extends Plugin {
     this.lastTrigger = null;
     this.logs = [];
     this.onDocTreeMenu = this.onDocTreeMenu.bind(this);
-    I18N_FALLBACK = this.i18n || {};
     tImpl = (function (self) {
       return function (key) {
         const value = self.i18n && self.i18n[key];
@@ -1793,13 +2332,13 @@ class StaticSharePlugin extends Plugin {
     const self = this;
     // v1.5.13：SiYuan 没有内置 iconShare，顶栏会显示空图标；注册插件自己的纸飞机图标。
     try {
-      this.addIcons('<symbol id="iconLightShare" viewBox="0 0 32 32"><path d="M4.4 12.8 27.6 4.4 19.2 27.6 14.4 17.8 4.4 12.8Z" fill="currentColor"/></symbol>');
+      this.addIcons('<symbol id="iconLightShareViews" viewBox="0 0 32 32"><path d="M4.4 12.8 27.6 4.4 19.2 27.6 14.4 17.8 4.4 12.8Z" fill="currentColor"/></symbol>');
     } catch (error) {
-      this.log("注册顶栏图标失败: " + ((error && error.message) || error));
+      this.log("Could not register toolbar icon: " + ((error && error.message) || error));
     }
     this.addTopBar({
-      id: "staticShare",
-      icon: "iconLightShare",
+      id: "lightShareViews",
+      icon: "iconLightShareViews",
       title: t("topbar.title"),
       position: "right",
       callback: function () { self.publishFromToolbar(); },
@@ -1819,7 +2358,7 @@ class StaticSharePlugin extends Plugin {
   log(message) {
     this.logs.push(new Date().toISOString() + " " + message);
     if (this.logs.length > 200) this.logs.shift();
-    if (this.settings.logLevel === "debug") console.debug("[static-share]", message);
+    if (this.settings.logLevel === "debug") console.debug("[light-share-views]", message);
   }
 
   async saveSettings() {
@@ -1846,6 +2385,9 @@ class StaticSharePlugin extends Plugin {
       iconHTML: SVG_SHARE,
       label: label,
       click: function () { self.publishTargets(docs); }
+    });
+    if (docs.length === 1) menu.addItem({
+      icon: "iconDownload", label: t("menu.file"), click: () => this.showFileExport(docs[0])
     });
   }
 
@@ -1879,6 +2421,10 @@ class StaticSharePlugin extends Plugin {
       label: t("menu.currentDoc"),
       disabled: !current,
       click: function () { if (current) self.publishTargets([current]); }
+    });
+    menu.addItem({
+      icon: "iconDownload", label: t("menu.file"), disabled: !current,
+      click: () => { if (current) this.showFileExport(current); }
     });
     menu.addItem({ type: "separator" });
     menu.addItem({
@@ -1919,7 +2465,7 @@ class StaticSharePlugin extends Plugin {
     const current = this.currentDoc();
     if (!current) {
       showMessage(t("noDoc"), 6000, "info");
-      this.log("顶栏触发但未找到当前文档");
+      this.log("No active document");
       return;
     }
     this.publishTargets([current]);
@@ -1941,7 +2487,7 @@ class StaticSharePlugin extends Plugin {
         const result = await this.publishOne(docs[i], i);
         results.push(result);
       } catch (error) {
-        this.log("发布失败 " + (docs[i] && docs[i].id) + ": " + (error && error.message));
+        this.log("Publishing failed " + (docs[i] && docs[i].id) + ": " + (error && error.message));
         results.push({ ok: false, doc: docs[i], error: error });
       }
     }
@@ -1967,19 +2513,9 @@ class StaticSharePlugin extends Plugin {
     }
   }
 
-  async publishOne(doc, index, opts) {
-    const self = this;
+  async prepareDocument(doc, quiet) {
     const settings = this.settings;
-    const quiet = !!(opts && opts.quiet); // 静默模式：后台恢复/页脚批量应用时不弹进度、不复制、不通知
     const docId = doc.id;
-    const existingSlug = this.state.slugs[docId];
-
-    if (!quiet && existingSlug && settings.confirmOverwrite && this.state.pages[existingSlug]) {
-      const decision = await this.askOverwrite(existingSlug, this.state.pages[existingSlug]);
-      if (!decision || decision.value === "cancel") return { ok: false, doc: doc, cancelled: true };
-      if (decision.value === "version") doc.newVersion = decision.newVersion;
-    }
-
     if (!quiet) this.updateProgress(t("progress.exporting"));
     const response = await postAPI("/api/export/exportHTML", {
       id: docId,
@@ -1993,22 +2529,16 @@ class StaticSharePlugin extends Plugin {
     }
     const data = response.data || {};
     if (this.cancelled) throw new Error("cancelled");
-    if (!String(data.content || "").replace(/<[^>]*>/g, "").trim()) {
-      throw new Error(t("error.empty"));
+    const root = parseContent(data.content || "");
+    if (root.querySelector('[data-type="NodeAttributeView"], [data-type="NodeTable"]') && !quiet) {
+      this.updateProgress(t("progress.databases"));
     }
+    const hasDatabase = (await prepareDatabases(root, docId, settings, () => this.cancelled)) > 0;
+    const hasTable = hasDatabase || !!root.querySelector("table");
+    if (!hasTable && !root.textContent.trim() && !root.querySelector("img")) throw new Error(t("error.empty"));
 
-    const title = doc.name || data.name || "未命名文档";
-    let slug;
-    if (doc.newVersion) {
-      slug = doc.newVersion;
-    } else if (existingSlug) {
-      slug = existingSlug;
-    } else {
-      slug = this.uniqueSlug(makeSlug(title, docId, settings), docId);
-    }
-    doc.modelSlug = slug;
-
-    const normalized = normalizeContent(data.content, settings);
+    const title = doc.name || data.name || "Untitled document";
+    const normalized = normalizeContent(root, settings);
     if (!normalized.html.trim()) throw new Error(t("error.empty"));
     // 正文第一个块经常就是与页头相同的 H1（用户把标题又写成了一级标题），会与页头标题重复
     let dedupedTitle = false;
@@ -2020,9 +2550,111 @@ class StaticSharePlugin extends Plugin {
       });
     }
 
+    return { data, title, normalized, hasDatabase, hasTable };
+  }
+
+  showFileExport(doc) {
+    const content = '<p class="ss-help">' + esc(t("export.localHint")) + '</p>' +
+      this.databaseSettings(this.settings, false, true) +
+      '<div class="ss-actions"><button class="ss-btn" data-file="cancel">' + esc(t("action.cancel")) + '</button>' +
+      '<button class="ss-btn ss-btn--primary" data-file="save">' + esc(t("result.exportHtml")) + '</button></div>';
+    const dialog = this.openDialog(t("menu.file"), content, "min(520px, calc(100vw - 32px))");
+    const el = dialog.element;
+    el.querySelector('[data-file="cancel"]').onclick = () => dialog.destroy();
+    el.querySelector('[data-file="save"]').onclick = async () => {
+      const mode = el.querySelector('[data-setting="databaseMode"]').value;
+      const width = el.querySelector('[data-setting="tableWidth"]');
+      if (!tableWidth(width.value)) {
+        showMessage(t("settings.widthInvalid"), 4000, "error");
+        width.focus();
+        return;
+      }
+      const limit = tableWidth(width.value);
+      dialog.destroy();
+      this.showProgress(t("progress.prepare"));
+      try {
+        const file = await this.standaloneFile(doc, mode, limit);
+        if (!this.cancelled) {
+          this.downloadHtml(file.html, file.slug);
+          this.closeToast();
+          if (file.missing) showMessage(t("export.missing", file.missing), 5000);
+        }
+      } catch (error) {
+        if (!this.cancelled) this.showFailure(error);
+      } finally {
+        clearTimeout(this.progressGuard);
+      }
+    };
+  }
+
+  // Local downloads share the reader and renderer, but never enter the
+  // publishing path, even if a remote destination is configured.
+  async standaloneFile(doc, databaseMode, width) {
+    const { data, title, normalized, hasDatabase, hasTable } = await this.prepareDocument(doc, false);
+    const images = Object.create(null);
+    let done = 0;
+    let missing = 0;
+    for (const name of normalized.images) {
+      if (this.cancelled) throw new Error("cancelled");
+      try {
+        const bytes = await readExportedImage(data.folder, name);
+        images[name] = "data:" + mimeOf(name) + ";base64," + bytesToBase64(bytes);
+      } catch (error) {
+        this.log("Could not embed " + name + ": " + error.message);
+        images[name] = null;
+        missing++;
+      }
+      this.updateProgress(t("progress.images", ++done, normalized.images.length));
+    }
+    inlineImages(normalized, images);
+    const settings = { ...this.settings, singleFile: true };
+    if (!normalized.root.querySelector(".sy-code")) settings.highlight = "off";
+    if (!normalized.root.querySelector('.sy-math,[data-type="inline-math"],[data-subtype="math"]')) settings.math = "off";
+    const assets = await loadStageAssets(settings);
+    const resources = pageResources(settings, assets, "", null, "");
+    return {
+      slug: makeSlug(title, doc.id, settings), missing,
+      html: renderPage({
+        title, hasDatabase, hasTable, databaseMode, tableWidth: width,
+        updatedAt: new Date().toISOString().slice(0, 10), words: normalized.words,
+        tocHtml: tocHtml(normalized.toc), ...resources, content: normalized.html,
+        theme: settings.theme, footerBrand: settings.footerBrand, footerNote: settings.footerNote
+      })
+    };
+  }
+
+  async publishOne(doc, index, opts) {
+    const settings = this.settings;
+    const quiet = !!(opts && opts.quiet); // 静默模式：后台恢复/页脚批量应用时不弹进度、不复制、不通知
+    const docId = doc.id;
+    const existingSlug = this.state.slugs[docId];
+
+    if (!quiet && existingSlug && settings.confirmOverwrite && this.state.pages[existingSlug]) {
+      const decision = await this.askOverwrite(existingSlug, this.state.pages[existingSlug]);
+      if (!decision || decision.value === "cancel") return { ok: false, doc: doc, cancelled: true };
+      if (decision.value === "version") doc.newVersion = decision.newVersion;
+    }
+
+    const { data, title, normalized, hasDatabase, hasTable } = await this.prepareDocument(doc, quiet);
+    let slug;
+    if (doc.newVersion) {
+      slug = doc.newVersion;
+    } else if (existingSlug) {
+      slug = existingSlug;
+    } else {
+      slug = this.uniqueSlug(makeSlug(title, docId, settings), docId);
+    }
+    doc.modelSlug = slug;
+
+    const previous = this.state.pages[slug];
+    const layout = {
+      hasTable, hasDatabase,
+      databaseMode: previous?.databaseMode || settings.databaseMode,
+      tableWidth: previous?.tableWidth || settings.tableWidth
+    };
     if (!this.sharedAssets) {
       this.sharedAssets = await ensureSharedAssets(settings);
-      if (this.sharedAssets.error) this.log("共享资源写入失败: " + this.sharedAssets.error);
+      if (this.sharedAssets.error) this.log("Could not write shared assets: " + this.sharedAssets.error);
     }
 
     const pageDir = "/data/public/" + slug;
@@ -2041,18 +2673,17 @@ class StaticSharePlugin extends Plugin {
           this.state.qiniuAssetsBucket = settings.qiniuBucket;
           this.state.qiniuAssetsPrefix = settings.pathPrefix;
         } catch (error) {
-          remoteErrors.push("静态资源: " + ((error && error.message) || error));
+          remoteErrors.push("Static assets: " + ((error && error.message) || error));
         }
       }
     }
-    const previous = this.state.pages[slug];
     if (previous && previous.docId === docId) {
       // 覆盖前删除旧 assets，避免已经从正文删掉的图片继续对外可见
-      try { await removePath(pageDir + "/assets"); } catch (e) { this.log("旧 assets 清理失败: " + e.message); }
+      try { await removePath(pageDir + "/assets"); } catch (e) { this.log("Could not remove previous assets: " + e.message); }
       if (remote) await remoteRemovePath(settings, pageDir + "/assets");
       else if (qiniu) {
         try { await qiniuDeletePrefix(settings, qiniuKeyOf(settings, pageDir + "/assets") + "/"); }
-        catch (error) { this.log("七牛旧 assets 清理失败: " + ((error && error.message) || error)); }
+        catch (error) { this.log("Could not remove previous Qiniu assets: " + ((error && error.message) || error)); }
       }
     }
     await putBytes(pageDir, "", true);
@@ -2064,16 +2695,12 @@ class StaticSharePlugin extends Plugin {
     let missing = 0;
     let written = 0;
     const total = normalized.images.length;
-    const inlineSources = {};
+    const inlineSources = Object.create(null);
     if (!quiet && total > 3) this.updateProgress(t("progress.images", 0, total));
     for (const name of normalized.images) {
       if (this.cancelled) throw new Error("cancelled");
       try {
-        const bytes = await getBytes("/api/file/getFile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: "/temp/export/" + data.folder + "/assets/" + name })
-        });
+        const bytes = await readExportedImage(data.folder, name);
         if (settings.imageMode === "inline") {
           // 单文件模式：只在 img 节点上改成 data URI，绝不对 HTML 字符串做全局替换，
           // 否则代码示例里出现的 assets/xxx.png 字样也会被误改。
@@ -2091,22 +2718,11 @@ class StaticSharePlugin extends Plugin {
         written++;
       } catch (error) {
         missing++;
-        this.log("图片落地失败 " + name + ": " + (error && error.message));
+        this.log("Could not save image " + name + ": " + (error && error.message));
       }
       if (!quiet && total) this.updateProgress(t("progress.images", written + missing, total));
     }
-    if (Object.keys(inlineSources).length) {
-      Array.prototype.forEach.call(normalized.root.querySelectorAll("img"), function (img) {
-        const src = img.getAttribute("src") || "";
-        if (src.indexOf("assets/") !== 0) return;
-        const name = decodeURIComponent(src.slice(7).split(/[?#]/)[0]);
-        if (inlineSources[name]) {
-          img.setAttribute("src", inlineSources[name]);
-          img.removeAttribute("data-src");
-        }
-      });
-      normalized.html = normalized.root.innerHTML;
-    }
+    inlineImages(normalized, inlineSources);
     if (this.cancelled) throw new Error("cancelled");
 
     if (!quiet) this.updateProgress(t("progress.writing"));
@@ -2122,6 +2738,7 @@ class StaticSharePlugin extends Plugin {
     const resources = pageResources(settings, this.sharedAssets, pageUrl, gate, slug);
     const notebook = this.notebookName(doc.notebookId);
     const html = renderPage({
+      ...layout,
       title: title,
       summary: String(normalized.html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").slice(0, 150),
       author: "",
@@ -2163,10 +2780,12 @@ class StaticSharePlugin extends Plugin {
       } catch (error) {
         remoteState = { ok: false, error: (error && error.message) || String(error), at: Date.now() };
       }
-      if (!remoteState.ok) this.log((qiniu ? "七牛上传失败: " : "远程直传失败: ") + remoteState.error);
+      if (!remoteState.ok) this.log((qiniu ? "Qiniu upload failed: " : "Remote upload failed: ") + remoteState.error);
     }
 
     this.state.pages[slug] = {
+      databaseMode: previous?.databaseMode || "",
+      tableWidth: previous?.tableWidth || "",
       docId: docId,
       docName: title,
       publishedAt: previous && previous.publishedAt ? previous.publishedAt : Date.now(),
@@ -2205,6 +2824,7 @@ class StaticSharePlugin extends Plugin {
       ok: true, doc: doc, slug: slug, url: pageUrl, title: title,
       missing: missing, writtenImages: written, html: html, remote: remoteState,
       renderArgs: {
+        ...layout,
         title: title,
         summary: String(normalized.html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").slice(0, 150),
         notebook: notebook,
@@ -2347,6 +2967,7 @@ class StaticSharePlugin extends Plugin {
       "</div>" +
       // ---- 下半：分享权限 ----
       '<div class="ss-share__bottom">' +
+      (result.renderArgs?.hasTable ? this.databaseSettings(page, true, result.renderArgs.hasDatabase) : "") +
       '<h3 class="ss-group">' + esc(t("share.permTitle")) + "</h3>" +
       '<fieldset class="ss-fs"><legend>' + esc(t("protect.passLegend")) + "</legend>" +
       '<div class="ss-field"><label class="ss-label">' + esc(t("protect.password")) + '</label><div class="ss-control"><input class="ss-input" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]*" id="ss-share-password" autocomplete="off" placeholder="····"' + (hasPassword ? ' value="••••"' : "") + "></div></div>" +
@@ -2362,6 +2983,8 @@ class StaticSharePlugin extends Plugin {
     const el = dialog.element;
     const passInput = el.querySelector("#ss-share-password");
 
+    const widthInput = el.querySelector('[data-setting="tableWidth"]');
+    if (widthInput) widthInput.placeholder = t("settings.opt.inherit") + " (" + this.settings.tableWidth + ")";
     if (passInput) passInput.oninput = function () { passInput.value = passInput.value.replace(/\D/g, "").slice(0, 4); };
 
     Array.prototype.forEach.call(el.querySelectorAll("[data-ss-share]"), function (btn) {
@@ -2384,7 +3007,14 @@ class StaticSharePlugin extends Plugin {
             showMessage(t("protect.passwordInvalid"), 4000, "error");
             return;
           }
-          self.applyShareProtection(result, { password: pin }).then(function (ok) {
+          const mode = el.querySelector('[data-setting="databaseMode"]');
+          const widthValue = widthInput ? widthInput.value.trim() : "";
+          if (widthValue && !tableWidth(widthValue)) {
+            showMessage(t("settings.widthInvalid"), 4000, "error");
+            widthInput.focus();
+            return;
+          }
+          self.applyShareProtection(result, { password: pin, databaseMode: mode?.value || "", tableWidth: widthValue }).then(function (ok) {
             if (ok) { dialog.destroy(); showMessage(t("share.applied"), 3000); }
           });
         }
@@ -2421,6 +3051,9 @@ class StaticSharePlugin extends Plugin {
       const stamp = buildStamp();
       // 注意：template 包裹由 renderPage 根据 gated 标志完成，这里传原始正文，避免双重包裹
       const html = renderPage({
+        hasTable: args.hasTable, hasDatabase: args.hasDatabase,
+        databaseMode: overrides.databaseMode || settings.databaseMode,
+        tableWidth: overrides.tableWidth || settings.tableWidth,
         title: args.title, summary: args.summary, author: "", pageUrl: args.pageUrl,
         notebook: args.notebook, updatedAt: args.updatedAt, words: args.words,
         tocHtml: args.tocHtml, head: resources.head, scripts: resources.scripts,
@@ -2446,10 +3079,12 @@ class StaticSharePlugin extends Plugin {
         } catch (error) {
           remoteState = { ok: false, error: (error && error.message) || String(error), at: Date.now() };
         }
-        if (!remoteState.ok) this.log((updateQiniu ? "七牛上传（权限）失败: " : "远程直传（权限）失败: ") + remoteState.error);
+        if (!remoteState.ok) this.log((updateQiniu ? "Qiniu access update failed: " : "Remote access update failed: ") + remoteState.error);
       }
       const page = this.state.pages[result.slug];
       if (page) {
+        page.databaseMode = overrides.databaseMode || "";
+        page.tableWidth = overrides.tableWidth || "";
         page.protected = gated;
         page.bytes = html.length;
         page.updatedAt = Date.now();
@@ -2464,7 +3099,7 @@ class StaticSharePlugin extends Plugin {
       await this.saveState();
       return true;
     } catch (error) {
-      this.log("应用分享权限失败: " + (error && error.message));
+      this.log("Access update failed: " + (error && error.message));
       showMessage(t("error.title") + ": " + (error && error.message || ""), 5000, "error");
       return false;
     }
@@ -2598,7 +3233,7 @@ class StaticSharePlugin extends Plugin {
     iframe.style.height = "70vh";
     iframe.style.border = "0";
     iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-popups");
-    iframe.setAttribute("title", title || "预览");
+    iframe.setAttribute("title", title || "Preview");
     const dialog = new Dialog({
       title: title || t("result.openPreview"),
       content: '<div class="b3-dialog__content">' + iframe.outerHTML + "</div>",
@@ -2678,12 +3313,22 @@ class StaticSharePlugin extends Plugin {
         esc(t(option[1])) + "</option>";
     }).join("");
     return '<div class="ss-field"><label class="ss-label">' + esc(t(label)) + '</label><div class="ss-control">' +
-      '<select class="ss-select" data-setting="' + key + '">' + html + "</select></div></div>";
+      '<select class="ss-select" aria-label="' + esc(t(label)) + '" data-setting="' + key + '">' + html + "</select></div></div>";
   }
 
   fieldText(key, label, value) {
     return '<div class="ss-field"><label class="ss-label">' + esc(t(label)) + '</label><div class="ss-control">' +
-      '<input class="ss-input" type="text" data-setting="' + key + '" value="' + esc(value) + '"></div></div>';
+      '<input class="ss-input" type="text" aria-label="' + esc(t(label)) + '" data-setting="' + key + '" value="' + esc(value) + '"></div></div>';
+  }
+
+  databaseSettings(values, perPage, hasDatabase) {
+    const choices = DATABASE_MODES.map(mode => [mode, "settings.opt." + (mode === "auto" ? "follow" : mode)]);
+    if (perPage) choices.unshift(["", "settings.opt.inherit"]);
+    return '<section class="ss-db-settings"><h3 class="ss-group">' + esc(t("settings.groupDatabase")) + "</h3>" +
+      (hasDatabase ? this.fieldSelect("databaseMode", "settings.databaseMode", choices, values.databaseMode || "") +
+        '<p class="ss-help">' + esc(t("settings.databaseHint")) + "</p>" : "") +
+      this.fieldText("tableWidth", "settings.tableWidth", values.tableWidth || "") +
+      '<p class="ss-help">' + esc(t("settings.widthHint")) + "</p></section>";
   }
 
   fieldSecret(key, label, value) {
@@ -2717,7 +3362,7 @@ class StaticSharePlugin extends Plugin {
       this.fieldText("pathPrefix", "settings.prefix", s.pathPrefix) +
       this.fieldText("linkFormat", "settings.linkFormat", s.linkFormat || DEFAULT_SETTINGS.linkFormat) +
       '<p class="ss-help">' + esc(t("settings.linkFormatHint")) + "</p>" +
-      '<p class="ss-help">' + esc(fmt(t("settings.linkHint"), formatPageUrl(s, "示例链接"))) + "</p></section>" +
+      '<p class="ss-help">' + esc(fmt(t("settings.linkHint"), formatPageUrl(s, "sample-page"))) + "</p></section>" +
       "<section><h3 class=\"ss-group\">" + esc(t("settings.groupRemote")) + "</h3>" +
       this.fieldSelect("storageMode", "settings.storageMode", [["local", "settings.opt.local"], ["vps", "settings.opt.vps"], ["qiniu", "settings.opt.qiniu"]], storageModeOf(s)) +
       '<p class="ss-help">' + esc(t("settings.storageHint")) + "</p>" +
@@ -2752,6 +3397,7 @@ class StaticSharePlugin extends Plugin {
       this.fieldSelect("math", "settings.math", [["shared", "settings.opt.shared"], ["cdn", "settings.opt.cdn"], ["off", "settings.opt.off"]], s.math) +
       this.fieldSelect("theme", "settings.theme", [["auto", "settings.opt.auto"], ["light", "settings.opt.light"], ["dark", "settings.opt.dark"]], s.theme) +
       this.fieldSwitch("showUpdated", "settings.showUpdated") + "</section>" +
+      this.databaseSettings(s, false, true) +
       "<section><h3 class=\"ss-group\">" + esc(t("settings.groupAssets")) + "</h3>" +
       this.fieldSelect("imageMode", "settings.imageMode", [["folder", "settings.opt.folder"], ["inline", "settings.opt.inline"]], s.imageMode) +
       '<p class="ss-help">' + esc(t("settings.imageModeHint")) + "</p>" +
@@ -2770,7 +3416,7 @@ class StaticSharePlugin extends Plugin {
       '<p class="ss-warn">' + esc(t("protect.disclaimer")) + "</p></section>" +
       "<section><h3 class=\"ss-group\">" + esc(t("settings.groupDiag")) + "</h3>" +
       this.fieldText("probeDir", "settings.probeDir", s.probeDir) +
-      this.fieldSelect("logLevel", "settings.logLevel", [["info", "settings.opt.on"], ["debug", "settings.opt.inline"]], s.logLevel) +
+      this.fieldSelect("logLevel", "settings.logLevel", [["info", "settings.opt.info"], ["debug", "settings.opt.debug"]], s.logLevel) +
       '<button class="ss-btn ss-btn--danger" type="button" data-ss-action="clean">' + esc(t("settings.clean")) + "</button>" +
       "</section>" +
       '<div class="ss-actions">' +
@@ -2798,6 +3444,12 @@ class StaticSharePlugin extends Plugin {
       button.onclick = function () {
         const action = button.getAttribute("data-ss-action");
         if (action === "save") {
+          if (!tableWidth(draft.tableWidth)) {
+            showMessage(t("settings.widthInvalid"), 4000, "error");
+            element.querySelector('[data-setting="tableWidth"]').focus();
+            return;
+          }
+          draft.tableWidth = tableWidth(draft.tableWidth);
           if (draft.slugPrefix && validateSlug(String(draft.slugPrefix).trim()) !== "ok") {
             showMessage(t("slug.invalidChars"), 4000, "error");
             return;
@@ -2903,16 +3555,16 @@ class StaticSharePlugin extends Plugin {
 
   // 暂停提示页：复用失效页样式，不泄露文档标题
   renderPausedPage() {
-    return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">' +
       '<meta name="robots" content="noindex">' +
-      "<title>访问已暂停</title><style>" + PAGE_CSS + "</style></head>" +
+      "<title>Access paused</title><style>" + PAGE_CSS + "</style></head>" +
       '<body data-theme="light">' +
       '<main style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px">' +
       '<div class="sy-expired"><div class="sy-expired__inner">' +
       '<span class="sy-expired__code">···</span>' +
-      '<h1 class="sy-expired__title">此分享已暂停</h1>' +
-      '<p class="sy-expired__desc">分享者已暂停该页面的公开访问。恢复访问后此链接将重新可用，链接地址不变。</p>' +
+      '<h1 class="sy-expired__title">Sharing paused</h1>' +
+      '<p class="sy-expired__desc">The publisher has paused access to this page. The same link will work when sharing resumes.</p>' +
       "</div></div></main></body></html>";
   }
 
@@ -3035,7 +3687,7 @@ class StaticSharePlugin extends Plugin {
         if (result && result.ok) done++; else failed++;
       } catch (e) {
         failed++;
-        this.log("页脚应用失败 " + slug + ": " + (e && e.message));
+        this.log("Footer update failed " + slug + ": " + (e && e.message));
       }
     }
     return { done: done, failed: failed };
@@ -3094,7 +3746,7 @@ class StaticSharePlugin extends Plugin {
         } catch (error) {
           page.remote = false;
           page.remoteError = (error && error.message) || String(error);
-          this.log((pauseQiniu ? "七牛暂停失败: " : "远程暂停失败: ") + page.remoteError);
+          this.log((pauseQiniu ? "Could not pause Qiniu page: " : "Could not pause remote page: ") + page.remoteError);
           showMessage(t("share.remoteFail", page.remoteError), 6000, "error");
         }
       }
@@ -3269,7 +3921,7 @@ class StaticSharePlugin extends Plugin {
               newPath: "/data/public/" + next
             });
           } catch (error) {
-            self.log("远程重命名失败: " + ((error && error.message) || error));
+            self.log("Remote rename failed: " + ((error && error.message) || error));
           }
         } else if (qiniuEnabled(self.settings)) {
           try {
@@ -3279,7 +3931,7 @@ class StaticSharePlugin extends Plugin {
               qiniuKeyOf(self.settings, "/data/public/" + next) + "/"
             );
           } catch (error) {
-            self.log("七牛重命名失败: " + ((error && error.message) || error));
+            self.log("Qiniu rename failed: " + ((error && error.message) || error));
             showMessage(t("error.qiniuRename") + " " + ((error && error.message) || error), 6000, "error");
           }
         }
@@ -3305,8 +3957,9 @@ class StaticSharePlugin extends Plugin {
       let removed = 0;
       for (const entry of entries) {
         if (!entry.isDir || reserved.indexOf(entry.name) >= 0 || self.state.pages[entry.name]) continue;
+        if (!self.settings.slugPrefix || !entry.name.startsWith(self.settings.slugPrefix + "-")) continue;
         try { await removePath("/data/public/" + entry.name); removed++; }
-        catch (e) { self.log("清理失败 " + entry.name + ": " + e.message); }
+        catch (e) { self.log("Cleanup failed " + entry.name + ": " + e.message); }
       }
       showMessage(fmt(t("settings.cleaned"), removed), 3000);
     });
@@ -3331,9 +3984,9 @@ class StaticSharePlugin extends Plugin {
       }
     } catch (e) {
       result = /403/.test(e && e.message) ? "forbidden" : "timeout";
-      this.log("探针失败: " + (e && e.message));
+      this.log("Probe failed: " + (e && e.message));
     }
-    try { await removePath(dir); } catch (e) { /* 探针目录清理失败不阻断引导 */ }
+    try { await removePath(dir); } catch (e) { /* Cleanup is best effort. */ }
     return result;
   }
 

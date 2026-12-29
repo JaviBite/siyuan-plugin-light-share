@@ -1,4 +1,13 @@
-﻿# 更新日志
+# Changelog
+
+## 1.7.0 · Light Share Views
+
+- Added local HTML downloads and read-only database views with search, filters, sorting and board grouping.
+- Added static tables and adjustable widths in pixels or percentages, globally and per published link.
+- Added English published pages, a separate plugin ID and new default page and asset prefixes.
+- Preserved the original publishing destinations and access-code flow.
+
+## Upstream Light Share history
 
 ## v1.6.1
 

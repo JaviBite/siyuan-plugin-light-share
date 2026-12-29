@@ -1,41 +1,20 @@
-// 开发维护用工具（插件运行不需要）：把 design/ 里的样式与骨架重新内联到 index.js。
-// 当视觉设计师更新 siyuan-share-tokens.css 或 siyuan-share-skeleton.html 后运行：
-//   node tools/refresh-design-assets.js
-const fs = require("fs");
-const path = require("path");
-
+// Bundle resources in the single entry point expected by the SiYuan plugin loader.
+const fs = require("node:fs");
+const path = require("node:path");
 const root = path.resolve(__dirname, "..");
-const entry = path.join(root, "index.js");
-const cssPath = path.join(root, "design", "siyuan-share-tokens.css");
-const skeletonPath = path.join(root, "design", "siyuan-share-skeleton.html");
-
-const css = fs.readFileSync(cssPath, "utf8");
-let skeleton = fs.readFileSync(skeletonPath, "utf8");
-
-const cssMarker = "/* >>> INLINE: siyuan-share-tokens.css 的完整内容 <<< */";
-if (skeleton.indexOf(cssMarker) < 0) throw new Error("骨架中找不到样式内联标记");
-skeleton = skeleton.replace(cssMarker, function () { return css; });
-
-// 目录占位符替换成动态 TOC，并预留资源注入点
-skeleton = skeleton.replace(/<ul class="sy-toc__list">[\s\S]*?<\/ul>/, function () {
-  return '<ul class="sy-toc__list">\n      {{TOC_ITEMS}}\n    </ul>';
-});
-skeleton = skeleton.replace(/^[ \t]*<meta property="og:image"[^\n]*\n/m, "");
-skeleton = skeleton.replace(/<!--\s*\n\s*KaTeX 与 highlight\.js 的落地说明[\s\S]*?-->/, "");
-// 正文滚动区可聚焦（键盘用户可用方向键阅读长文）
-skeleton = skeleton.replace('<main class="sy-main" id="sy-main">',
-  '<main class="sy-main" id="sy-main" tabindex="0" role="region" aria-label="正文">');
-skeleton = skeleton.replace("</head>", function () { return "{{HEAD_RESOURCES}}\n</head>"; });
-skeleton = skeleton.replace("</body>", function () { return "{{BODY_SCRIPTS}}\n</body>"; });
-
-const lines = fs.readFileSync(entry, "utf8").split("\n");
+const read = file => fs.readFileSync(path.join(root, file), "utf8");
+const manifest = JSON.parse(read("plugin.json"));
+const lines = read("index.js").split("\n");
 function setConstant(name, value) {
   const prefix = "const " + name + " = ";
-  const index = lines.findIndex(function (line) { return line.indexOf(prefix) === 0; });
-  if (index < 0) throw new Error("index.js 中找不到常量 " + name);
+  const index = lines.findIndex(line => line.startsWith(prefix));
+  if (index < 0) throw new Error("Missing constant " + name);
   lines[index] = prefix + JSON.stringify(value) + ";";
 }
-setConstant("PAGE_CSS", css);
-setConstant("PAGE_SKELETON", skeleton);
-fs.writeFileSync(entry, lines.join("\n"), "utf8");
-console.log("已内联 CSS " + css.length + " 字符，骨架 " + skeleton.length + " 字符");
+setConstant("PLUGIN_NAME", manifest.name);
+setConstant("PLUGIN_VERSION", manifest.version);
+setConstant("I18N_FALLBACK", JSON.parse(read("i18n/en_US.json")));
+setConstant("PAGE_CSS", read("design/siyuan-share-tokens.css").replace(/\/\*[\s\S]*?\*\//g, ""));
+setConstant("PAGE_SKELETON", read("design/siyuan-share-skeleton.html"));
+fs.writeFileSync(path.join(root, "index.js"), lines.join("\n"));
+console.log("Bundled page styles, template and English strings.");

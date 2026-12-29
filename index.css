@@ -692,3 +692,19 @@
   .ss-spinner { animation-duration: 2s; }
   .ss-switch, .ss-switch::after { transition: none; }
 }
+
+.ss-panel .ss-db-settings { margin: 14px 0 20px; }
+.ss-panel .ss-db-settings .ss-help { margin: 5px 0 12px; }
+.ss-panel .ss-db-settings .ss-field { margin-bottom: 0; }
+.ss-share > .ss-actions {
+  position: sticky; bottom: 0; padding-block: 12px 4px;
+  background: var(--b3-theme-background, var(--ss-surface));
+  border-top: 1px solid var(--ss-border);
+}
+@media (min-width: 561px) {
+  .ss-share__bottom .ss-db-settings:has(select) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px;
+  }
+  .ss-share__bottom .ss-db-settings h3 { grid-column: 1 / -1; }
+  .ss-share__bottom .ss-db-settings .ss-field { grid-row: 2; }
+}

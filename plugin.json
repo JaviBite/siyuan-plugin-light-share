@@ -1,15 +1,13 @@
 {
-  "name": "siyuan-static-share",
-  "version": "1.6.1",
-  "author": "Mask",
-  "url": "https://github.com/gongpz/siyuan-plugin-light-share",
+  "name": "siyuan-light-share-views",
+  "version": "1.7.0",
+  "author": "Light Share Views contributors, based on Light Share by Mask",
+  "url": "https://github.com/JaviBite/siyuan-plugin-light-share",
   "displayName": {
-    "default": "Light Share",
-    "zh-CN": "轻态分享"
+    "default": "Light Share Views"
   },
   "description": {
-    "default": "Export SiYuan documents to standalone static pages with password, images, math and code highlighting",
-    "zh-CN": "把思源文档导出为独立静态网页：支持密码保护、图片、公式、代码高亮，并可管理已发布链接。"
+    "default": "Publish SiYuan documents with searchable databases, table, cards, list and board views, or a static table with adjustable width."
   },
   "minAppVersion": "3.1.0",
   "kernels": [
@@ -24,15 +22,16 @@
   "icon": "icon.png",
   "preview": "preview.png",
   "readme": {
-    "default": "README.md",
-    "zh-CN": "README.md"
+    "default": "README.md"
   },
   "settingsWindow": false,
   "keywords": [
-    "static",
+    "database",
     "share",
-    "public",
-    "静态页",
-    "外链"
+    "export",
+    "gallery",
+    "table",
+    "filters",
+    "kanban"
   ]
 }

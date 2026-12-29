@@ -27,7 +27,9 @@ function read(relative) {
 console.log("\n[1] 清单与文件");
 const manifest = JSON.parse(read("plugin.json"));
 check("plugin.json 是合法 JSON", true);
-check("name 等于目录名", manifest.name === path.basename(ROOT), manifest.name + " / " + path.basename(ROOT));
+// Source checkouts can have any name. The installation ZIP uses the manifest name.
+check("Plugin ID matches entry point", /^[a-z0-9-]+$/.test(manifest.name) &&
+  read("index.js").includes('const PLUGIN_NAME = "' + manifest.name + '";'), manifest.name);
 check("frontends 含 desktop 与 browser-desktop（或仅 all）",
   manifest.frontends.indexOf("all") >= 0 ||
   (manifest.frontends.indexOf("desktop") >= 0 && manifest.frontends.indexOf("browser-desktop") >= 0),
@@ -344,3 +346,4 @@ check("远程 Token 只在请求头使用", /Authorization = "Token " \+ setting
 
 console.log("\n结果：" + passed.length + " 通过 / " + failed.length + " 失败\n");
 if (failed.length) process.exitCode = 1;
+if (JSDOM) cp.execFileSync(process.execPath, [path.join(ROOT, "tools/database-verify.js")], { stdio: "inherit" });
