@@ -16,17 +16,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Package plugin
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check release version and build archives
         run: |
-          rm -rf dist
-          mkdir -p dist
-          cp plugin.json index.js index.css icon.png preview.png README.md LICENSE dist/
-          cp -r i18n dist/
-          cd dist
-          zip -r ../package.zip .
+          version=$(node -p "require('./plugin.json').version")
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$GITHUB_REF_TYPE" = "tag"
+          node --check index.js
+          python3 tools/pack.py
+          node tools/update-verify.js
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: package.zip
+          files: |
+            dist/package.zip
+            dist/siyuan-light-share-views.zip
+            dist/SHA256SUMS
           generate_release_notes: true
