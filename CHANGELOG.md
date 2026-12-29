@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+
+- Fixed editor controls appearing in exported titles and new filenames. Republishing refreshes the document title while keeping the existing link.
+
 ## 1.7.1
 
 - Added a Columns menu to show and hide fields across interactive layouts. Show all restores the original order for that database.

@@ -13,7 +13,7 @@ const {
 } = require("siyuan");
 
 const PLUGIN_NAME = "siyuan-light-share-views";
-const PLUGIN_VERSION = "1.7.1";
+const PLUGIN_VERSION = "1.7.2";
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // SiYuan asset names can contain spaces and non-ASCII characters.
 function assetName(src) {
@@ -1345,6 +1345,17 @@ function normalizeContent(content, settings) {
   };
 }
 
+async function documentTitle(doc, exportedName) {
+  // The export name is filename-safe and the manager may hold an old title.
+  // If they disagree, use the actual document title, including punctuation.
+  if (exportedName && exportedName === doc.name) return exportedName;
+  try {
+    const info = await postAPI("/api/block/getDocInfo", { id: doc.id }, 5000);
+    if (info?.code === 0 && info.data?.name?.trim()) return info.data.name.trim();
+  } catch (e) { /* The HTML export can still supply a name. */ }
+  return exportedName || doc.name || "Untitled document";
+}
+
 // 正文里的第一个标题块若与文档标题完全相同，就是重复标题：页头已经显示过一次
 function stripDuplicateTitle(normalized, title) {
   const root = normalized && normalized.root;
@@ -2527,12 +2538,8 @@ class StaticSharePlugin extends Plugin {
     const protyle = editor && editor.protyle;
     const rootID = protyle && protyle.block && protyle.block.rootID;
     if (!rootID) return null;
-    let name = "";
-    try {
-      const title = protyle.title && protyle.title.element;
-      name = title ? String(title.textContent || "").trim() : "";
-    } catch (e) { /* 标题元素尚未就绪 */ }
-    return { id: rootID, notebookId: (protyle.block && protyle.block.boxID) || "", name: name };
+    // The title container also includes editor controls. Resolve the name by ID.
+    return { id: rootID, notebookId: protyle.block.boxID || "" };
   }
 
   publishFromToolbar() {
@@ -2611,7 +2618,8 @@ class StaticSharePlugin extends Plugin {
     const hasTable = hasDatabase || !!root.querySelector("table");
     if (!hasTable && !root.textContent.trim() && !root.querySelector("img")) throw new Error(t("error.empty"));
 
-    const title = doc.name || data.name || "Untitled document";
+    const title = await documentTitle(doc, data.name);
+    if (this.cancelled) throw new Error("cancelled");
     const normalized = normalizeContent(root, settings);
     if (!normalized.html.trim()) throw new Error(t("error.empty"));
     // 正文第一个块经常就是与页头相同的 H1（用户把标题又写成了一级标题），会与页头标题重复

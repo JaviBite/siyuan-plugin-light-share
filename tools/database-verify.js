@@ -11,6 +11,7 @@ const host = new JSDOM("");
 const routes = new Map();
 const calls = [];
 const files = new Map();
+let activeEditor;
 
 function fetchPost(url, request, done) {
   calls.push({ url, request });
@@ -29,7 +30,8 @@ const context = {
   window: host.window, document: host.window.document, DOMParser: host.window.DOMParser, btoa,
   require(name) {
     if (name !== "siyuan") throw new Error(name);
-    return { Plugin: class { async saveData() {} }, fetchPost, showMessage() {}, Constants: {} };
+    return { Plugin: class { async saveData() {} }, fetchPost, showMessage() {}, Constants: {},
+      getActiveEditor: () => activeEditor };
   }
 };
 vm.runInNewContext(fs.readFileSync(path.join(root, "index.js"), "utf8") +
@@ -77,6 +79,8 @@ const normal = '<div data-type="NodeTable" data-node-id="ordinary"><table><tbody
 const renderAPI = "/api/av/renderAttributeView";
 const domAPI = "/api/block/getBlockDOM";
 const exportAPI = "/api/export/exportHTML";
+const infoAPI = "/api/block/getDocInfo";
+routes.set(infoAPI, () => ({ name: doc.name }));
 routes.set(exportAPI, () => ({ content: flattened }));
 routes.set(domAPI, () => ({ dom: source }));
 routes.set(renderAPI, request => {
@@ -110,6 +114,44 @@ function button(el, text) {
   assert(btn, text);
   btn.click();
 }
+async function verifyTitles() {
+  const name = "Juegos de mesa";
+  const element = host.window.document.createElement("div");
+  element.innerHTML = '<div class="protyle-title__input">Juegos de mesa</div>' +
+    '<div hidden><span>Desktop</span><span>Tablet</span><span>Mobile</span>Font familyFont Size</div>';
+  const id = "20261222111505-games01";
+  activeEditor = { protyle: { block: { rootID: id }, title: { element } } };
+  const current = plugin.currentDoc();
+  const content = "<h1>" + name + "</h1><p>Catálogo</p>";
+  routes.set(exportAPI, () => ({ name, content }));
+  routes.set(infoAPI, () => ({ name }));
+  const file = await plugin.standaloneFile(current, "auto", "100%");
+  const d = new JSDOM(file.html).window.document;
+  assert.equal(d.querySelector("h1").textContent, name);
+  assert.equal(d.querySelectorAll("h1").length, 1);
+  assert.equal(d.title, name + " · Light Share Views");
+  assert.equal(d.querySelector('meta[property="og:title"]').content, name);
+  assert.equal(file.slug, "views-juegos-de-mesa-games01");
+  d.defaultView.close();
+
+  // Regenerate a page saved by an older version without breaking its shared URL.
+  const slug = "views-juegos-de-mesadesktoptabletmobile-games01";
+  plugin.state.slugs[id] = slug;
+  plugin.state.pages[slug] = { docId: id, docName: element.textContent };
+  const result = await plugin.publishOne({ id, name: element.textContent }, 0, { quiet: true });
+  assert.equal(result.slug, slug);
+  assert.equal(result.title, name);
+  assert.equal(plugin.state.pages[slug].docName, name);
+
+  // Export filenames may lose punctuation that belongs in the actual document title.
+  const punctuated = "Desktop: Font Size & Tablet?";
+  routes.set(infoAPI, () => ({ name: punctuated }));
+  routes.set(exportAPI, () => ({ name: "Desktop Font Size & Tablet", content: "<p>Example</p>" }));
+  assert.equal((await plugin.prepareDocument(current, true)).title, punctuated);
+  routes.set(infoAPI, () => { throw new Error("Metadata unavailable"); });
+  assert.equal((await plugin.prepareDocument(current, true)).title, "Desktop Font Size & Tablet");
+}
+
 async function verify() {
   const { tableWidth, assetName, readDatabase, databaseText } = context.api;
   for (const value of ["100%", "85%", "1200px"]) assert.equal(tableWidth(value), value);
@@ -272,7 +314,8 @@ async function verify() {
   routes.set(renderAPI, () => ({ ...db, view: { columns, rows: [rows[0]], rowCount: 2 } }));
   await assert.rejects(readDatabase({}, () => false), /Could not read/);
   await assert.rejects(readDatabase({}, () => true), /cancelled/);
+  await verifyTitles();
   host.window.close();
-  console.log("Database export, privacy, pagination, views, columns, filters, sorting and access code tests passed.");
+  console.log("Document title, database export, privacy, pagination, views, columns, filters, sorting and access code tests passed.");
 }
 verify().catch(e => { console.error(e); process.exitCode = 1; });
