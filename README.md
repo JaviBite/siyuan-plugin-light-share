@@ -40,6 +40,10 @@ Local publication writes to `data/public/<slug>/index.html`. The plugin also sup
 
 **Maximum table width** accepts a percentage such as `100%` or `85%`, or a pixel value such as `1200px`. The default fills the available column. The width also applies to ordinary tables, which retain their original content and have no database controls. Wide tables scroll inside the page on narrow screens.
 
+**Columns** lets readers hide and show fields in each interactive database. Keep at least one field visible. **Show all** restores the exported fields in their original order. The selection follows you across layouts until you reload the page. Search, filters, sorting and board grouping still use the exported data.
+
+The export follows the column or property order of the active SiYuan view. Cards, List and Board display the primary field as a title when visible. To change the initial order or exclude a field from the HTML, rearrange or hide it in that SiYuan view and export again. The reader's **Columns** menu only changes the display.
+
 **Filter** adds a condition. Choose a field and an operator, then enter or select a value. Conditions are combined with AND. Search, filters and sorting stay in effect when switching layouts within a database. **Reset** clears them. Each database on the page has independent controls.
 
 ## Scope and privacy

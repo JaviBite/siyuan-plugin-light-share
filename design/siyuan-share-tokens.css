@@ -736,7 +736,7 @@ body {
   padding: 10px 14px; border-bottom: 1px solid var(--sy-border); border-right: 1px solid var(--sy-border);
   vertical-align: middle; text-align: left; white-space: pre-line;
 }
-.sy-db .sy-table-wrap :is(th, td):last-child { border-right: none; }
+.sy-db .sy-table-wrap :is(th, td):nth-last-child(1 of :not([hidden])) { border-right: none; }
 .sy-db .sy-table-wrap th {
   font-size: 13px; font-weight: 550; letter-spacing: 0; text-transform: none; color: var(--db-muted);
   background: var(--sy-surface); white-space: nowrap;
@@ -767,7 +767,7 @@ body {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
 .sy-db-tools, .sy-db-status { justify-content: space-between; }
-.sy-db-tools { margin-bottom: 14px; row-gap: 12px; }
+.sy-db-tools { position: relative; margin-bottom: 14px; row-gap: 12px; }
 .sy-db-actions, .sy-db-condition { min-width: 0; }
 .sy-db button, .sy-db select, .sy-db input {
   font: inherit; font-size: 13px; line-height: 1.4; font-weight: 500; color: inherit;
@@ -787,6 +787,35 @@ body {
 .sy-db-search input { width: 100%; padding-left: 32px; font-weight: 400; }
 .sy-db-actions select { max-width: min(168px, 100%); }
 .sy-db-actions select[aria-label="Sort records"]:has(option:first-child:checked) { width: 78px; }
+.sy-db-columns > button:is([aria-expanded="true"], [data-hidden-count]) {
+  color: var(--sy-accent); background: var(--sy-accent-soft); border-color: var(--sy-accent-border);
+}
+.sy-db-columns > button[data-hidden-count]::after {
+  content: attr(data-hidden-count); min-width: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--sy-accent); color: var(--sy-paper); font-size: 11px; font-weight: 600;
+}
+.sy-db-column-panel {
+  position: absolute; z-index: var(--sy-z-raised); top: calc(100% + 6px); right: 0;
+  width: min(100%, 260px); padding: 5px; background: var(--sy-paper);
+  border: 1px solid var(--sy-border); border-radius: 10px; box-shadow: var(--sy-shadow-2);
+}
+.sy-db-column-head {
+  display: flex; align-items: center; justify-content: space-between; color: var(--db-muted);
+  font-size: 12px; padding: 0 0 4px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--sy-border);
+}
+.sy-db-column-head button { color: var(--sy-accent); border: none; }
+.sy-db-column-head button:disabled { color: var(--sy-ink-subtle); background: transparent; cursor: default; }
+.sy-db-column-list { max-height: min(42vh, 300px); overflow-y: auto; overscroll-behavior: contain; }
+.sy-db-column-list label {
+  display: flex; align-items: center; gap: 10px; min-height: var(--db-control); padding: 5px 10px;
+  border-radius: 5px; font-size: 13px; overflow-wrap: anywhere; cursor: pointer;
+}
+.sy-db-column-list label:hover { background: var(--sy-stripe-strong); }
+.sy-db-column-list label:has(:disabled) { color: var(--db-muted); cursor: default; }
+.sy-db-column-list input {
+  flex: none; margin: 0; min-height: 0; width: 16px; height: 16px; padding: 0; accent-color: var(--sy-accent);
+}
+.sy-db-column-list input:focus-visible { outline-offset: 2px; }
 .sy-db-filters:not(:empty) { margin-bottom: 14px; display: grid; gap: 8px; }
 .sy-db-filter { background: var(--sy-surface); padding: 8px; border-radius: 8px; border: 1px solid var(--sy-border); }
 .sy-db-filter button, .sy-db-status button { border: 0; background: transparent; color: var(--sy-accent); margin-left: auto; }
@@ -822,10 +851,14 @@ body {
 [data-view="list"] .sy-db-image { width: 48px; height: 48px; border-radius: 5px; }
 @media (max-width: 600px) {
   .sy-db { --db-control: 38px; }
+  .sy-layout[data-tables] .sy-db th:is([data-kind="block"], [data-kind="mSelect"]) { min-width: 10rem; }
+  .sy-layout[data-tables] .sy-db th:is([data-kind="select"], [data-kind="checkbox"], [data-kind="date"]) { min-width: 8.5rem; }
   .sy-db-tabs { width: 100%; }
   .sy-db-tabs button { flex: 1; min-height: 34px; padding: 5px; font-size: 12px; gap: 4px; }
   .sy-db-actions { width: 100%; }
-  .sy-db-search { flex-basis: 100px; }
+  .sy-db-search { flex-basis: 100%; }
+  .sy-db-columns { margin-left: auto; }
+  .sy-db-actions select[aria-label="Group board by"] { order: 1; width: 100%; max-width: none; }
   .sy-db-filter { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .sy-db-condition { grid-row: 2; grid-column: 1 / -1; }
   .sy-db-condition > * { flex: 1 1 105px; }

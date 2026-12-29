@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+
+- Added a Columns menu to show and hide fields across interactive layouts. Show all restores the original order for that database.
+
 ## 1.7.0 · Light Share Views
 
 - Added local HTML downloads and read-only database views with search, filters, sorting and board grouping.

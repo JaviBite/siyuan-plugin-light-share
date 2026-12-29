@@ -146,6 +146,7 @@ async function verify() {
   }
   const stat = open(staticResult.html);
   assert.equal(stat.querySelector(".sy-db-tools"), null);
+  assert.equal(stat.querySelector(".sy-db-columns"), null);
   assert(!staticResult.html.includes("function enableDatabaseViews"));
   assert.equal(stat.querySelector(".sy-layout").style.getPropertyValue("--table-width"), "1120px");
   stat.defaultView.close();
@@ -156,20 +157,53 @@ async function verify() {
   const field = n => el.querySelectorAll('[aria-label="Filter field"]')[n];
   const op = n => el.querySelectorAll('[aria-label="Filter operator"]')[n];
   const value = n => el.querySelectorAll('[aria-label="Filter value"]')[n];
+  const checks = Array.from(el.querySelectorAll(".sy-db-column-list input"));
+  const headers = () => Array.from(el.querySelectorAll("th:not([hidden])"), th => th.textContent);
+  const toggle = el.querySelector(".sy-db-columns > button");
+  assert.equal(checks.length, 7);
+  assert.deepEqual(headers(), columns.slice(0, 7).map(c => c.name));
+  button(el, "Columns");
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  checks[2].click();
+  assert(!headers().includes("Owner"));
+  assert.equal(toggle.dataset.hiddenCount, "1");
+  checks[2].dispatchEvent(new d.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(d.activeElement, toggle);
   button(el, "Hours");
   assert.deepEqual(Array.from(el.querySelectorAll("tbody tr"), r => r.cells[4].textContent), ["0","2","6","8","10","12","16","24"]);
   button(el, "Filter"); change(field(0), "3"); change(value(0), "Print");
   assert.equal(count(), 4);
   button(el, "Filter"); change(field(1), "4"); change(op(1), "gt"); change(value(1), "9");
   assert.equal(count(), 2);
+  button(el, "Columns");
+  checks[4].click();
+  assert.equal(count(), 2);
   button(el, "Cards");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(el.querySelectorAll(".sy-db-card").length, 2);
+  assert.doesNotMatch(el.querySelector(".sy-db-results").textContent, /Owner|Hours/);
   button(el, "Board"); assert.equal(el.querySelectorAll(".sy-db-lane").length, 2);
+  assert.doesNotMatch(el.querySelector(".sy-db-results").textContent, /Owner|Hours/);
   button(el, "List"); change(el.querySelector("input[type=search]"), "INÉS");
   assert.equal(el.querySelectorAll(".sy-db-card").length, 1);
+  assert.doesNotMatch(el.querySelector(".sy-db-results").textContent, /Inés|Owner|Hours/);
   change(el.querySelector("input[type=search]"), "nothing");
   assert(!el.querySelector(".sy-db-empty").hidden);
   button(el, "Reset"); button(el, "Table"); assert.equal(count(), 8);
+  assert.equal(el.querySelectorAll("tbody td[hidden]").length, 16);
+  button(el, "Cards");
+  button(el, "Columns");
+  checks.slice(0, -1).forEach(check => { if (check.checked) check.click(); });
+  assert(checks.at(-1).disabled);
+  assert.equal(el.querySelector(".sy-db-name"), null);
+  button(el, "Show all");
+  assert(checks.every(check => check.checked && !check.disabled));
+  assert.equal(el.querySelectorAll(".sy-db-name").length, 8);
+  assert.equal(toggle.dataset.hiddenCount, undefined);
+  button(el, "Table");
+  assert.deepEqual(headers(), columns.slice(0, 7).map(c => c.name));
+  assert.equal(el.querySelectorAll("tbody td[hidden]").length, 0);
   assert.equal(el.querySelector("tbody tr td").textContent, records[0][0]);
   button(el, "Filter"); change(field(0), "5"); change(op(0), "lt"); change(value(0), "2027-01-17");
   assert.equal(count(), 2);
@@ -195,7 +229,8 @@ async function verify() {
   plugin.state = { pages: {}, slugs: {} };
 
   // Same page, one ordinary table and two database blocks, in different layouts.
-  const gallery = { ...db, viewType: "gallery", view: { fields: columns, cards: [{ id: "card", values: rows[0].cells, coverURL: "https://example.org/book.jpg" }], cardCount: 1 } };
+  // Property order in the view can differ from cell order in the API response.
+  const gallery = { ...db, viewType: "gallery", view: { fields: [columns[2], columns[7], columns[0], columns[1]], cards: [{ id: "card", values: rows[0].cells, coverURL: "https://example.org/book.jpg" }], cardCount: 1 } };
   const second = source.replace("original", "other");
   routes.set(domAPI, () => ({ dom: source + normal + second }));
   routes.set(exportAPI, () => ({ content: flattened + normal + second }));
@@ -204,6 +239,15 @@ async function verify() {
   assert.equal(multi.querySelectorAll(".sy-db").length, 2);
   assert.equal(multi.querySelectorAll(".sy-table-wrap").length, 3);
   assert.equal(multi.querySelector(".sy-db-image").src, "https://example.org/book.jpg");
+  const [first, secondDB] = multi.querySelectorAll(".sy-db");
+  assert.deepEqual(Array.from(secondDB.querySelectorAll("th"), th => th.textContent), ["Owner", "Project", "Status"]);
+  assert.equal(secondDB.querySelector("td").textContent, "Maya Chen");
+  assert.equal(secondDB.querySelector(".sy-db-name").textContent, "Library wayfinding");
+  button(secondDB, "Columns");
+  secondDB.querySelector(".sy-db-column-list input").click();
+  assert.equal(secondDB.querySelector(".sy-db-image"), null);
+  assert.equal(first.querySelector("th[hidden]"), null);
+  assert.equal(multi.querySelector('[data-type="NodeTable"] td').hidden, false);
   change(multi.querySelector("input[type=search]"), "No match");
   assert.equal(multi.querySelectorAll(".sy-db-card").length, 1);
   multi.defaultView.close();
@@ -229,6 +273,6 @@ async function verify() {
   await assert.rejects(readDatabase({}, () => false), /Could not read/);
   await assert.rejects(readDatabase({}, () => true), /cancelled/);
   host.window.close();
-  console.log("Database export, privacy, pagination, views, filters, sorting and access code tests passed.");
+  console.log("Database export, privacy, pagination, views, columns, filters, sorting and access code tests passed.");
 }
 verify().catch(e => { console.error(e); process.exitCode = 1; });
