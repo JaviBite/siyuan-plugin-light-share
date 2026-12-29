@@ -14,6 +14,14 @@ If you cloned the repository, run `python3 tools/pack.py` to build the archive i
 
 This fork uses its own plugin ID, saved settings and publication list. The default `views-` link prefix and `_views-static` asset directory keep new pages separate from the original Light Share defaults. If you use both plugins, use distinct prefixes and review the directories before running either plugin's cleanup tool.
 
+## Updates
+
+Install version 1.8.0 or later once. Right-click the paper plane and choose **Plugin settings → Plugin updates**. Turn on **Install stable updates automatically** and click **Save**. You can also use **Check and install** once without enabling automatic updates.
+
+Automatic updates are off by default. When enabled, the plugin checks [this fork's latest GitHub release](https://github.com/JaviBite/siyuan-plugin-light-share/releases) at startup and every 24 hours while running. Only enable this if you trust the release publisher to install code in your workspace. GitHub receives the update requests without your notes, SiYuan credentials or publishing settings.
+
+The updater verifies the release files against the SHA-256 digest GitHub reports for the release's `SHA256SUMS` asset. It stages the files and backs up the old plugin folder under the workspace's `temp/` directory before switching versions. Use the desktop app, localhost or HTTPS for verification. Reload SiYuan to run the new version. Regenerate previously shared pages to apply export fixes while keeping their URLs.
+
 ## Save a local file
 
 Choose **Export HTML file…**, select a database view and a width, then click **Download HTML file**. This produces an unprotected snapshot without creating or changing a public link. The file embeds local images from the export and the database controls. External image URLs still require network access. Other attachments appear as names.
@@ -65,9 +73,12 @@ node tools/selfcheck.js
 node tools/runtime-verify.js
 node tools/database-verify.js --demo
 python3 tools/pack.py
+node tools/update-verify.js
 ```
 
 Open `dist/interactive.html` and `dist/static.html` to compare the same sample records. Database export has been tested with SiYuan 3.9.1. Older versions can return different HTML or database structures.
+
+For a stable release, bump `plugin.json`, regenerate the bundled resources, run the checks above and push the matching `vX.Y.Z` tag. The Release workflow publishes both archives and `SHA256SUMS`. If Actions is disabled, attach those three files from `dist/` to a stable GitHub release for the same tag. Keep the release tag unchanged. A push to a branch alone does not trigger an installation.
 
 ## Credits
 

@@ -13,7 +13,7 @@ const {
 } = require("siyuan");
 
 const PLUGIN_NAME = "siyuan-light-share-views";
-const PLUGIN_VERSION = "1.7.2";
+const PLUGIN_VERSION = "1.8.0";
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // SiYuan asset names can contain spaces and non-ASCII characters.
 function assetName(src) {
@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   imageLazy: true,
   staticDir: "_views-static",
   autoCopyLink: true,
+  autoUpdate: false,
   autoOpenBrowser: false,
   notify: true,
   confirmOverwrite: true,
@@ -328,6 +329,124 @@ async function removePath(path) {
     throw new Error((response && response.msg) || "Delete failed " + path);
   }
   return response;
+}
+
+// Only stable releases of this fork are eligible. No workspace credentials,
+// document data or user-configured URLs are involved in the GitHub requests.
+const UPDATE_REPO = "JaviBite/siyuan-plugin-light-share";
+const UPDATE_FILES = [
+  "LICENSE", "README.md", "i18n/en_US.json", "i18n/zh_CN.json", "icon.png",
+  "index.css", "index.js", "plugin.json", "preview.png"
+];
+const INSTALL_DIR = "/data/plugins/" + PLUGIN_NAME;
+
+function compareVersions(a, b) {
+  const valid = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+  if (!valid.test(a) || !valid.test(b)) throw new Error(t("update.invalid"));
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+}
+
+async function updateHash(bytes) {
+  if (!globalThis.crypto?.subtle) throw new Error(t("update.secure"));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function githubBytes(url, signal, allowMissing = false) {
+  const res = await fetch(url, {
+    signal, credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store"
+  });
+  if (allowMissing && res.status === 404) return null;
+  if (!res.ok) throw new Error("GitHub HTTP " + res.status);
+  const limit = 2 * 1024 * 1024;
+  if (Number(res.headers.get("content-length")) > limit) throw new Error(t("update.invalid"));
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!bytes.length || bytes.length > limit) throw new Error(t("update.invalid"));
+  return bytes;
+}
+
+// GitHub's release API supplies the digest of SHA256SUMS. Rebuild that list
+// from the public tag so browser clients never need to unpack an arbitrary ZIP.
+async function fetchPluginUpdate(signal) {
+  const api = "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest";
+  const metadata = await githubBytes(api, signal, true);
+  if (!metadata) return { status: "update.unavailable" };
+  const release = JSON.parse(decodeUtf8(metadata));
+  const tag = release.tag_name;
+  if (release.draft !== false || release.prerelease !== false || !tag?.startsWith("v")) {
+    throw new Error(t("update.invalid"));
+  }
+  const version = tag.slice(1);
+  if (compareVersions(version, PLUGIN_VERSION) <= 0) return { status: "update.current" };
+  const digest = release.assets?.find(asset => asset.name === "SHA256SUMS")?.digest;
+  if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw new Error(t("update.invalid"));
+  const base = "https://raw.githubusercontent.com/" + UPDATE_REPO + "/refs/tags/" + tag + "/";
+  const files = await Promise.all(UPDATE_FILES.map(async name => {
+    const bytes = await githubBytes(base + name, signal);
+    return { name, bytes, hash: await updateHash(bytes) };
+  }));
+  const sums = files.map(file => file.hash + "  " + file.name + "\n").join("");
+  if ("sha256:" + await updateHash(new TextEncoder().encode(sums)) !== digest) {
+    throw new Error(t("update.invalid"));
+  }
+  const manifest = JSON.parse(decodeUtf8(files.find(file => file.name === "plugin.json").bytes));
+  if (manifest.name !== PLUGIN_NAME || manifest.version !== version ||
+      manifest.url !== "https://github.com/" + UPDATE_REPO) throw new Error(t("update.invalid"));
+  const kernel = window.siyuan?.config?.system?.kernelVersion;
+  if (!kernel || compareVersions(kernel, manifest.minAppVersion) < 0) {
+    throw new Error(t("update.kernel", manifest.minAppVersion));
+  }
+  return { version, files };
+}
+
+async function movePluginFolder(path, newPath) {
+  const result = await postAPI("/api/file/renameFile", { path, newPath });
+  if (result?.code !== 0) throw new Error(result?.msg || t("update.installFailed"));
+}
+
+async function installPluginUpdate(update, signal) {
+  const stage = "/temp/" + PLUGIN_NAME + "-" + buildStamp();
+  const backup = "/temp/" + PLUGIN_NAME + "-backup-" + PLUGIN_VERSION;
+  try {
+    for (const file of update.files) {
+      if (signal.aborted) throw new Error(t("update.installFailed"));
+      const path = stage + "/" + file.name;
+      await putBytes(path, file.bytes, false);
+      const saved = await getBytes("/api/file/getFile", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path })
+      });
+      if (await updateHash(saved) !== file.hash) throw new Error(t("update.invalid"));
+    }
+    // Avoid replacing a development checkout, a different plugin or a newer
+    // installation already updated by another frontend sharing this workspace.
+    const current = JSON.parse(await readText(INSTALL_DIR + "/plugin.json"));
+    if (current.name !== PLUGIN_NAME || current.version !== PLUGIN_VERSION ||
+        current.url !== "https://github.com/" + UPDATE_REPO) throw new Error(t("update.local"));
+    for (const prefix of ["", "i18n/"]) {
+      const dir = await postAPI("/api/file/readDir", { path: INSTALL_DIR + "/" + prefix });
+      if (dir?.code !== 0 || !Array.isArray(dir.data) || dir.data.some(entry =>
+        entry.isSymlink || (entry.isDir ? prefix !== "" || entry.name !== "i18n" :
+          !UPDATE_FILES.includes(prefix + entry.name)))) throw new Error(t("update.local"));
+    }
+    if (signal.aborted) throw new Error(t("update.installFailed"));
+    // Finish or roll back the swap even if the UI is unloaded mid-update.
+    await movePluginFolder(INSTALL_DIR, backup);
+    try {
+      await movePluginFolder(stage, INSTALL_DIR);
+    } catch (error) {
+      try { await movePluginFolder(backup, INSTALL_DIR); }
+      catch (_) {
+        const message = t("update.restore", backup);
+        showMessage(message, 0, "error");
+        throw new Error(message);
+      }
+      throw error;
+    }
+  } catch (error) {
+    try { await removePath(stage); } catch (_) { /* temporary files only */ }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------- 远程直传（v1.4）
@@ -737,7 +856,7 @@ function protectBadge(page, t) {
 }
 
 // 全局文案入口：i18n 未命中时回退到内置中文键名表
-const I18N_FALLBACK = {"menu.exportOne":"Share with Light Share Views","menu.exportMany":"Share {0} pages with Light Share Views","menu.currentDoc":"Share current document","menu.selectedDocs":"Export {0} selected documents","menu.manage":"Share pages console…","menu.verify":"Verify public links","menu.settings":"Plugin settings…","topbar.title":"Light Share Views","notice.public":"This page is public: anyone with the link can open it without signing in. Do not share sensitive content.","noDoc":"Open a document first, or right-click one in the document tree.","action.chooseFromTree":"Choose from document tree","action.close":"Close","action.cancel":"Cancel","action.save":"Save","action.continue":"Continue","action.retry":"Retry","progress.prepare":"Preparing export…","progress.exporting":"Exporting document content…","progress.images":"Writing images {0}/{1}…","progress.writing":"Generating page…","progress.long":"Many images: this may take a while","progress.veryLong":"Still working; you can cancel anytime","progress.cancel":"Cancel","progress.cancelled":"Cancelled. {0} image(s) were written.","progress.continue":"Continue generating","result.title":"Share page ready","result.copyLink":"Copy link","result.copied":"Copied","result.openPreview":"Open preview","result.openBrowser":"Open in browser","result.copyHtml":"Copy HTML source","result.exportHtml":"Download HTML file","result.regenerate":"Regenerate","result.partial":"Page created, but {0} images could not be written. Visitors will see placeholders; the link still works.","result.retryImages":"Retry writing images","result.stillShare":"Share anyway","result.viewLog":"View log","result.batchSummary":"{0} succeeded · {1} failed","result.copyAll":"Copy all links","result.retryFailed":"Retry failed only","error.title":"Generation failed","error.empty":"This document has no exportable content.","error.notFound":"Document not found; it may have been moved or deleted.","error.disk":"Failed to write data/public. Check the directory permissions.","error.exportUnknown":"Export failed: the kernel returned an error. The document may have been moved or deleted.","error.details":"View detailed log","error.reachability":"Public link unreachable. Make sure the reverse proxy forwards /public/ to SiYuan.","error.assets":"Shared assets could not be written; the page falls back to plain text without highlighting or math.","confirm.overwriteTitle":"This page already exists","confirm.overwriteBody":"{0} was generated {1}. Overwriting will show the new content to everyone with the link.","confirm.overwrite":"Overwrite (keep the same link)","confirm.newVersion":"Save as new version (create {0}, keep the old link)","confirm.deleteTitle":"Delete published page","confirm.deleteBody":"The page disappears from the public web immediately and existing links return 404. This cannot be undone.","confirm.deleteBtn":"Delete","confirm.renameTitle":"Rename link slug","confirm.renameBody":"The old link stops working immediately. Make sure you have notified anyone using it.","confirm.renameOld":"Old link: {0}","confirm.renameNew":"New link: {0}","confirm.cleanTitle":"Clean unregistered directories","confirm.cleanBody":"Delete unregistered public directories matching the current slug prefix. Manually placed files there will also be deleted. An empty prefix disables cleanup.","settings.title":"Light Share Views settings","settings.groupLink":"Public link","settings.domain":"Public domain","settings.prefix":"Path prefix","settings.linkHint":"Links look like {0}/<slug>/. The prefix must match your reverse proxy; changes do not migrate existing pages.","settings.groupSlug":"Link naming","settings.slugStyle":"Naming strategy","settings.slugPrefix":"Custom prefix","settings.slugHash":"Hash suffix","settings.slugHint":"Use lowercase letters, digits and hyphens. The default prefix keeps new pages separate from Light Share.","settings.groupContent":"Page content","settings.merge":"Merge child documents","settings.mergeHint":"When enabled, all child documents are appended to the page.","settings.toc":"Generate table of contents","settings.highlight":"Code highlighting","settings.math":"Math rendering","settings.theme":"Theme","settings.showUpdated":"Show update time","settings.groupAssets":"Images and assets","settings.imageMode":"Image handling","settings.imageModeHint":"Folder: smaller and cacheable. Inline: single file, but much larger.","settings.imageLazy":"Lazy-load images","settings.staticDir":"Shared assets directory","settings.groupBehavior":"Sharing behavior","settings.autoCopy":"Copy link automatically","settings.autoOpen":"Open browser automatically","settings.notify":"Notify on completion","settings.confirmOverwrite":"Confirm before overwrite","settings.singleFile":"Single-file mode (inline math and highlight scripts)","settings.singleFileHint":"Inlines math and highlight assets into the HTML for easy forwarding; the page grows significantly.","settings.groupDiag":"Diagnostics and cleanup","settings.probeDir":"Probe directory","settings.logLevel":"Log level","settings.clean":"Clean unregistered public directories","settings.rerunGuide":"Re-run first-use guide","settings.saved":"Settings saved","settings.opt.shared":"Shared","settings.opt.cdn":"CDN","settings.opt.off":"Off","settings.opt.folder":"Save to folder","settings.opt.inline":"Inline in HTML","settings.opt.auto":"Follow system","settings.opt.light":"Light","settings.opt.dark":"Dark","settings.opt.on":"On","settings.opt.short":"As short as possible","manage.title":"Share Pages Console","manage.search":"Search title or slug…","manage.all":"All","manage.copy":"Copy","manage.open":"Open","manage.rename":"Rename slug","manage.republish":"Regenerate","manage.delete":"Delete","manage.reachable":"Reachable","manage.unreachable":"Unreachable","manage.unknown":"Unknown","manage.republishAll":"Republish all","manage.verifyAll":"Verify public links","manage.empty":"No published pages yet.","manage.justNow":"just now","manage.minutesAgo":"{0} min ago","manage.hoursAgo":"{0} h ago","manage.daysAgo":"{0} d ago","guide.title":"Welcome to Light Share Views","guide.intro":"Turn a SiYuan document into a public web page that anyone can open without signing in.","guide.step":"Step {0}/3","guide.next":"Next","guide.skip":"Skip","guide.done":"Done","guide.testTitle":"Test the public link","guide.testBody":"A temporary page will be created and checked. It is deleted after the test.","guide.testing":"Testing…","guide.okTitle":"Public link works","guide.okBody":"Test page opened successfully: {0}　It has been deleted.","guide.nextSteps":"Now share your first document:\n1. Right-click any document in the tree\n2. Choose “Share page”\n3. The link is copied automatically","guide.tryIt":"Try it","guide.later":"Later","guide.warn":"Published pages are publicly accessible without login. Do not share sensitive content. Files live in data/public.","guide.fail404":"The domain responds but /public/ was not found. Configure the reverse proxy to forward /public/ to SiYuan.","guide.failTimeout":"Cannot reach {0}. Check the domain and server status.","guide.fail403":"Access to /public/ was denied. Check your reverse proxy access rules.","guide.skipContinue":"Skip and continue","slug.invalidChars":"Use lowercase letters, digits and hyphens only","slug.space":"Spaces are not allowed; use hyphens","slug.taken":"That slug is already taken","slug.ok":"Available","log.title":"Detailed log","settings.cleaned":"Cleaned {0} unregistered directories","manage.verify":"Check","protect.title":"Export with protection","protect.intro":"Set access restrictions for this document. After regeneration, the link follows these rules.","protect.passLegend":"Password","protect.password":"Access code (4 digits)","protect.passwordHint":"Leave empty for no password. Visitors must enter the correct code to read the content.","protect.passwordInvalid":"The code must be exactly 4 digits.","protect.disclaimer":"The code only hides the page. Anyone with the HTML can read its contents. Keep sensitive data out of the export.","settings.firstHint":"First time here? Confirm your domain and path prefix, then publish a document. This window will not open automatically; you can revisit it any time in plugin settings.","settings.guideEntryTitle":"Setup guide","settings.guideEntryBody":"Verify the public link works and finish the first-time setup.","settings.groupProtect":"Default protection","settings.passwordDefault":"Default access code","settings.protectHint":"Default password for new pages; change per page in the share panel, and re-publishing keeps the existing password. Shown as •••• when unchanged.","settings.opt.quick":"Quick duration","settings.opt.exact":"Exact time","manage.badgePassword":"Password","share.title":"Share this document","share.linkLabel":"Share link","share.copy":"Copy link","share.openBrowser":"Open in browser","share.qrTitle":"Scan to share","share.qrHint":"Scan to open on mobile.","share.permTitle":"Access permissions","share.passwordKeepHint":"Keep •••• to retain the current code; leave empty for no code; enter 4 digits to set a new one.","share.apply":"Apply to link","share.applied":"Applied: link unchanged; external access takes effect after sync to server.","settings.linkFormat":"URL format","settings.linkFormatHint":"Build the share URL from {domain}, {prefix} and {slug}, e.g. {domain}/{prefix}/{slug}/. Must contain {slug}; a trailing slash is added automatically.","settings.linkFormatInvalid":"The URL format must contain the {slug} placeholder.","settings.groupFooter":"Footer","settings.footerBrand":"Footer credit","settings.footerNote":"Footer note","settings.footerHint":"Credit appears at the end of the footer meta line; note appears on the second line. Leave empty to hide.","manage.footerTitle":"Footer text","manage.footerBrand":"Brand line","manage.footerNote":"Note line","manage.footerEmpty":"Leave empty to hide","manage.footerHint":"Saves and applies to all published pages (paused pages pick it up on resume); per-page defaults can also be edited in plugin settings.","manage.applyFooter":"Save and apply to all pages","manage.footerApplied":"Footer updated: {0} page(s) succeeded, {1} failed.","manage.openSettings":"Plugin settings","manage.pause":"Pause","manage.resume":"Resume","manage.paused":"Public access paused. Link kept.","manage.resuming":"Resuming…","manage.resumed":"Access restored. Link unchanged.","manage.resumeFail":"Source document not found; cannot resume.","manage.badgePaused":"Paused","settings.groupRemote":"Publishing & storage","settings.remotePublish":"Write directly to the remote SiYuan when publishing","settings.remoteBase":"Remote base URL (e.g. https://note.example.com)","settings.remoteToken":"API Token","settings.remoteHint":"VPS mode: also write to the remote SiYuan on publish so the public site updates immediately without waiting for sync. Copy the token from the remote SiYuan: Settings → About → API token.","settings.remoteTest":"Test remote connection","settings.remoteTesting":"Testing remote connection…","settings.remoteOk":"Remote connection OK, {0} notebook(s) visible.","settings.remoteFail":"Remote connection failed: {0}","settings.remoteNeedToken":"Fill in the remote base URL and API Token before enabling remote publish.","share.remoteOk":"The public page is up to date.","share.remoteFail":"The public page is not updated yet: {0} (the page was written locally; check the publish method and try again)","progress.cancelledNote":"The new page was not written; the previous version stays as is. Publish again to finish.","footer.applyTitle":"Apply footer to existing pages?","footer.applyBody":"Footer saved. Apply it to the {0} published page(s)?","footer.applyHint":"Each page is regenerated silently; slug and password stay unchanged. This may take a while.","footer.apply":"Apply to all pages","footer.later":"Later","footer.applying":"Applying footer…","remote.noBase":"Remote base URL is not configured","remote.timeout":"Remote request timed out","remote.unreachable":"Cannot reach remote SiYuan {0}: {1}","remote.stale":"The public page is still an old version","remote.verifyFail":"Cannot verify the public page version","error.timeout":"Processing timed out. The page may already be written; refresh or check the public version in the manager.","manage.refresh":"Refresh","manage.refreshed":"List refreshed","manage.publicBadge":"Public","settings.storageMode":"Publish method","settings.storageHint":"Local: write workspace only. VPS: write to remote SiYuan. Qiniu: upload static pages to Kodo. Change the public URL to the matching domain after switching.","settings.opt.local":"Local only","settings.opt.vps":"VPS (remote SiYuan)","settings.opt.qiniu":"Qiniu Kodo","settings.vpsSubhead":"VPS remote publish","settings.qiniuSubhead":"Qiniu Kodo object storage","settings.qiniuBucket":"Bucket","settings.qiniuAccessKey":"AccessKey","settings.qiniuSecretKey":"SecretKey","settings.qiniuRegion":"Storage region","settings.opt.regionZ0":"East China (z0)","settings.opt.regionZ1":"North China (z1)","settings.opt.regionZ2":"South China (z2)","settings.opt.regionNA0":"North America (na0)","settings.opt.regionAS0":"Southeast Asia (as0)","settings.qiniuHint":"Use a public-read bucket, a bound custom domain and index.html as the default document. Set the public URL to that domain.","settings.qiniuTest":"Test Qiniu upload","settings.qiniuTesting":"Uploading test file to Qiniu…","settings.qiniuOk":"Qiniu upload OK: {0}","settings.qiniuFail":"Qiniu upload failed: {0}","settings.qiniuNeedConfig":"Fill in Bucket, AccessKey and SecretKey before using Qiniu.","error.qiniuDelete":"Qiniu delete failed: ","error.qiniuRename":"Qiniu rename failed: ","settings.groupDatabase":"Databases and tables","settings.databaseMode":"Database view","settings.opt.follow":"Follow SiYuan","settings.opt.table":"Interactive table","settings.opt.cards":"Cards","settings.opt.list":"List","settings.opt.board":"Board","settings.opt.static":"Static table","settings.databaseHint":"Readers can filter and sort all exported records. Static tables work without JavaScript.","settings.tableWidth":"Maximum table width","settings.widthHint":"Use 100% for full width, or set a limit such as 1200px or 85%.","settings.widthInvalid":"Enter a width from 1% to 100% or a positive pixel value such as 1200px.","progress.databases":"Exporting database views…","error.database":"Cannot safely match a database to its exported table. Check the source view and try again.","error.databaseRead":"Could not read the active database view. Check that the database is available and try again.","settings.opt.inherit":"Use plugin settings","settings.opt.info":"Info","settings.opt.debug":"Debug","menu.file":"Export HTML file…","export.localHint":"Save an unprotected HTML file with local images embedded. This does not publish a page or change an existing link.","export.missing":"Downloaded the HTML file. Could not embed {0} local image(s)."};
+const I18N_FALLBACK = {"menu.exportOne":"Share with Light Share Views","menu.exportMany":"Share {0} pages with Light Share Views","menu.currentDoc":"Share current document","menu.selectedDocs":"Export {0} selected documents","menu.manage":"Share pages console…","menu.verify":"Verify public links","menu.settings":"Plugin settings…","topbar.title":"Light Share Views","notice.public":"This page is public: anyone with the link can open it without signing in. Do not share sensitive content.","noDoc":"Open a document first, or right-click one in the document tree.","action.chooseFromTree":"Choose from document tree","action.close":"Close","action.cancel":"Cancel","action.save":"Save","action.continue":"Continue","action.retry":"Retry","progress.prepare":"Preparing export…","progress.exporting":"Exporting document content…","progress.images":"Writing images {0}/{1}…","progress.writing":"Generating page…","progress.long":"Many images: this may take a while","progress.veryLong":"Still working; you can cancel anytime","progress.cancel":"Cancel","progress.cancelled":"Cancelled. {0} image(s) were written.","progress.continue":"Continue generating","result.title":"Share page ready","result.copyLink":"Copy link","result.copied":"Copied","result.openPreview":"Open preview","result.openBrowser":"Open in browser","result.copyHtml":"Copy HTML source","result.exportHtml":"Download HTML file","result.regenerate":"Regenerate","result.partial":"Page created, but {0} images could not be written. Visitors will see placeholders; the link still works.","result.retryImages":"Retry writing images","result.stillShare":"Share anyway","result.viewLog":"View log","result.batchSummary":"{0} succeeded · {1} failed","result.copyAll":"Copy all links","result.retryFailed":"Retry failed only","error.title":"Generation failed","error.empty":"This document has no exportable content.","error.notFound":"Document not found; it may have been moved or deleted.","error.disk":"Failed to write data/public. Check the directory permissions.","error.exportUnknown":"Export failed: the kernel returned an error. The document may have been moved or deleted.","error.details":"View detailed log","error.reachability":"Public link unreachable. Make sure the reverse proxy forwards /public/ to SiYuan.","error.assets":"Shared assets could not be written; the page falls back to plain text without highlighting or math.","confirm.overwriteTitle":"This page already exists","confirm.overwriteBody":"{0} was generated {1}. Overwriting will show the new content to everyone with the link.","confirm.overwrite":"Overwrite (keep the same link)","confirm.newVersion":"Save as new version (create {0}, keep the old link)","confirm.deleteTitle":"Delete published page","confirm.deleteBody":"The page disappears from the public web immediately and existing links return 404. This cannot be undone.","confirm.deleteBtn":"Delete","confirm.renameTitle":"Rename link slug","confirm.renameBody":"The old link stops working immediately. Make sure you have notified anyone using it.","confirm.renameOld":"Old link: {0}","confirm.renameNew":"New link: {0}","confirm.cleanTitle":"Clean unregistered directories","confirm.cleanBody":"Delete unregistered public directories matching the current slug prefix. Manually placed files there will also be deleted. An empty prefix disables cleanup.","settings.title":"Light Share Views settings","settings.groupLink":"Public link","settings.domain":"Public domain","settings.prefix":"Path prefix","settings.linkHint":"Links look like {0}/<slug>/. The prefix must match your reverse proxy; changes do not migrate existing pages.","settings.groupSlug":"Link naming","settings.slugStyle":"Naming strategy","settings.slugPrefix":"Custom prefix","settings.slugHash":"Hash suffix","settings.slugHint":"Use lowercase letters, digits and hyphens. The default prefix keeps new pages separate from Light Share.","settings.groupContent":"Page content","settings.merge":"Merge child documents","settings.mergeHint":"When enabled, all child documents are appended to the page.","settings.toc":"Generate table of contents","settings.highlight":"Code highlighting","settings.math":"Math rendering","settings.theme":"Theme","settings.showUpdated":"Show update time","settings.groupAssets":"Images and assets","settings.imageMode":"Image handling","settings.imageModeHint":"Folder: smaller and cacheable. Inline: single file, but much larger.","settings.imageLazy":"Lazy-load images","settings.staticDir":"Shared assets directory","settings.groupBehavior":"Sharing behavior","settings.autoCopy":"Copy link automatically","settings.autoOpen":"Open browser automatically","settings.notify":"Notify on completion","settings.confirmOverwrite":"Confirm before overwrite","update.heading":"Plugin updates · v{0}","update.automatic":"Install stable updates automatically","update.hint":"Checks JaviBite’s GitHub releases at startup and daily. Updates take effect when you reload SiYuan.","update.now":"Check and install","update.checking":"Checking for updates…","update.current":"Light Share Views is up to date.","update.unavailable":"No public stable release is available on GitHub yet.","update.installed":"Light Share Views {0} installed. Reload SiYuan to use it.","update.failed":"Update failed. {0}","update.invalid":"Could not verify this release.","update.kernel":"This update requires SiYuan {0} or later.","update.local":"The installed files differ from a standard installation. Reload SiYuan or update manually.","update.secure":"Update verification requires HTTPS, localhost or the desktop app.","update.installFailed":"Could not install this update.","update.restore":"Restore your previous plugin folder from {0}.","settings.singleFile":"Single-file mode (inline math and highlight scripts)","settings.singleFileHint":"Inlines math and highlight assets into the HTML for easy forwarding; the page grows significantly.","settings.groupDiag":"Diagnostics and cleanup","settings.probeDir":"Probe directory","settings.logLevel":"Log level","settings.clean":"Clean unregistered public directories","settings.rerunGuide":"Re-run first-use guide","settings.saved":"Settings saved","settings.opt.shared":"Shared","settings.opt.cdn":"CDN","settings.opt.off":"Off","settings.opt.folder":"Save to folder","settings.opt.inline":"Inline in HTML","settings.opt.auto":"Follow system","settings.opt.light":"Light","settings.opt.dark":"Dark","settings.opt.on":"On","settings.opt.short":"As short as possible","manage.title":"Share Pages Console","manage.search":"Search title or slug…","manage.all":"All","manage.copy":"Copy","manage.open":"Open","manage.rename":"Rename slug","manage.republish":"Regenerate","manage.delete":"Delete","manage.reachable":"Reachable","manage.unreachable":"Unreachable","manage.unknown":"Unknown","manage.republishAll":"Republish all","manage.verifyAll":"Verify public links","manage.empty":"No published pages yet.","manage.justNow":"just now","manage.minutesAgo":"{0} min ago","manage.hoursAgo":"{0} h ago","manage.daysAgo":"{0} d ago","guide.title":"Welcome to Light Share Views","guide.intro":"Turn a SiYuan document into a public web page that anyone can open without signing in.","guide.step":"Step {0}/3","guide.next":"Next","guide.skip":"Skip","guide.done":"Done","guide.testTitle":"Test the public link","guide.testBody":"A temporary page will be created and checked. It is deleted after the test.","guide.testing":"Testing…","guide.okTitle":"Public link works","guide.okBody":"Test page opened successfully: {0}　It has been deleted.","guide.nextSteps":"Now share your first document:\n1. Right-click any document in the tree\n2. Choose “Share page”\n3. The link is copied automatically","guide.tryIt":"Try it","guide.later":"Later","guide.warn":"Published pages are publicly accessible without login. Do not share sensitive content. Files live in data/public.","guide.fail404":"The domain responds but /public/ was not found. Configure the reverse proxy to forward /public/ to SiYuan.","guide.failTimeout":"Cannot reach {0}. Check the domain and server status.","guide.fail403":"Access to /public/ was denied. Check your reverse proxy access rules.","guide.skipContinue":"Skip and continue","slug.invalidChars":"Use lowercase letters, digits and hyphens only","slug.space":"Spaces are not allowed; use hyphens","slug.taken":"That slug is already taken","slug.ok":"Available","log.title":"Detailed log","settings.cleaned":"Cleaned {0} unregistered directories","manage.verify":"Check","protect.title":"Export with protection","protect.intro":"Set access restrictions for this document. After regeneration, the link follows these rules.","protect.passLegend":"Password","protect.password":"Access code (4 digits)","protect.passwordHint":"Leave empty for no password. Visitors must enter the correct code to read the content.","protect.passwordInvalid":"The code must be exactly 4 digits.","protect.disclaimer":"The code only hides the page. Anyone with the HTML can read its contents. Keep sensitive data out of the export.","settings.firstHint":"First time here? Confirm your domain and path prefix, then publish a document. This window will not open automatically; you can revisit it any time in plugin settings.","settings.guideEntryTitle":"Setup guide","settings.guideEntryBody":"Verify the public link works and finish the first-time setup.","settings.groupProtect":"Default protection","settings.passwordDefault":"Default access code","settings.protectHint":"Default password for new pages; change per page in the share panel, and re-publishing keeps the existing password. Shown as •••• when unchanged.","settings.opt.quick":"Quick duration","settings.opt.exact":"Exact time","manage.badgePassword":"Password","share.title":"Share this document","share.linkLabel":"Share link","share.copy":"Copy link","share.openBrowser":"Open in browser","share.qrTitle":"Scan to share","share.qrHint":"Scan to open on mobile.","share.permTitle":"Access permissions","share.passwordKeepHint":"Keep •••• to retain the current code; leave empty for no code; enter 4 digits to set a new one.","share.apply":"Apply to link","share.applied":"Applied: link unchanged; external access takes effect after sync to server.","settings.linkFormat":"URL format","settings.linkFormatHint":"Build the share URL from {domain}, {prefix} and {slug}, e.g. {domain}/{prefix}/{slug}/. Must contain {slug}; a trailing slash is added automatically.","settings.linkFormatInvalid":"The URL format must contain the {slug} placeholder.","settings.groupFooter":"Footer","settings.footerBrand":"Footer credit","settings.footerNote":"Footer note","settings.footerHint":"Credit appears at the end of the footer meta line; note appears on the second line. Leave empty to hide.","manage.footerTitle":"Footer text","manage.footerBrand":"Brand line","manage.footerNote":"Note line","manage.footerEmpty":"Leave empty to hide","manage.footerHint":"Saves and applies to all published pages (paused pages pick it up on resume); per-page defaults can also be edited in plugin settings.","manage.applyFooter":"Save and apply to all pages","manage.footerApplied":"Footer updated: {0} page(s) succeeded, {1} failed.","manage.openSettings":"Plugin settings","manage.pause":"Pause","manage.resume":"Resume","manage.paused":"Public access paused. Link kept.","manage.resuming":"Resuming…","manage.resumed":"Access restored. Link unchanged.","manage.resumeFail":"Source document not found; cannot resume.","manage.badgePaused":"Paused","settings.groupRemote":"Publishing & storage","settings.remotePublish":"Write directly to the remote SiYuan when publishing","settings.remoteBase":"Remote base URL (e.g. https://note.example.com)","settings.remoteToken":"API Token","settings.remoteHint":"VPS mode: also write to the remote SiYuan on publish so the public site updates immediately without waiting for sync. Copy the token from the remote SiYuan: Settings → About → API token.","settings.remoteTest":"Test remote connection","settings.remoteTesting":"Testing remote connection…","settings.remoteOk":"Remote connection OK, {0} notebook(s) visible.","settings.remoteFail":"Remote connection failed: {0}","settings.remoteNeedToken":"Fill in the remote base URL and API Token before enabling remote publish.","share.remoteOk":"The public page is up to date.","share.remoteFail":"The public page is not updated yet: {0} (the page was written locally; check the publish method and try again)","progress.cancelledNote":"The new page was not written; the previous version stays as is. Publish again to finish.","footer.applyTitle":"Apply footer to existing pages?","footer.applyBody":"Footer saved. Apply it to the {0} published page(s)?","footer.applyHint":"Each page is regenerated silently; slug and password stay unchanged. This may take a while.","footer.apply":"Apply to all pages","footer.later":"Later","footer.applying":"Applying footer…","remote.noBase":"Remote base URL is not configured","remote.timeout":"Remote request timed out","remote.unreachable":"Cannot reach remote SiYuan {0}: {1}","remote.stale":"The public page is still an old version","remote.verifyFail":"Cannot verify the public page version","error.timeout":"Processing timed out. The page may already be written; refresh or check the public version in the manager.","manage.refresh":"Refresh","manage.refreshed":"List refreshed","manage.publicBadge":"Public","settings.storageMode":"Publish method","settings.storageHint":"Local: write workspace only. VPS: write to remote SiYuan. Qiniu: upload static pages to Kodo. Change the public URL to the matching domain after switching.","settings.opt.local":"Local only","settings.opt.vps":"VPS (remote SiYuan)","settings.opt.qiniu":"Qiniu Kodo","settings.vpsSubhead":"VPS remote publish","settings.qiniuSubhead":"Qiniu Kodo object storage","settings.qiniuBucket":"Bucket","settings.qiniuAccessKey":"AccessKey","settings.qiniuSecretKey":"SecretKey","settings.qiniuRegion":"Storage region","settings.opt.regionZ0":"East China (z0)","settings.opt.regionZ1":"North China (z1)","settings.opt.regionZ2":"South China (z2)","settings.opt.regionNA0":"North America (na0)","settings.opt.regionAS0":"Southeast Asia (as0)","settings.qiniuHint":"Use a public-read bucket, a bound custom domain and index.html as the default document. Set the public URL to that domain.","settings.qiniuTest":"Test Qiniu upload","settings.qiniuTesting":"Uploading test file to Qiniu…","settings.qiniuOk":"Qiniu upload OK: {0}","settings.qiniuFail":"Qiniu upload failed: {0}","settings.qiniuNeedConfig":"Fill in Bucket, AccessKey and SecretKey before using Qiniu.","error.qiniuDelete":"Qiniu delete failed: ","error.qiniuRename":"Qiniu rename failed: ","settings.groupDatabase":"Databases and tables","settings.databaseMode":"Database view","settings.opt.follow":"Follow SiYuan","settings.opt.table":"Interactive table","settings.opt.cards":"Cards","settings.opt.list":"List","settings.opt.board":"Board","settings.opt.static":"Static table","settings.databaseHint":"Readers can filter and sort all exported records. Static tables work without JavaScript.","settings.tableWidth":"Maximum table width","settings.widthHint":"Use 100% for full width, or set a limit such as 1200px or 85%.","settings.widthInvalid":"Enter a width from 1% to 100% or a positive pixel value such as 1200px.","progress.databases":"Exporting database views…","error.database":"Cannot safely match a database to its exported table. Check the source view and try again.","error.databaseRead":"Could not read the active database view. Check that the database is available and try again.","settings.opt.inherit":"Use plugin settings","settings.opt.info":"Info","settings.opt.debug":"Debug","menu.file":"Export HTML file…","export.localHint":"Save an unprotected HTML file with local images embedded. This does not publish a page or change an existing link.","export.missing":"Downloaded the HTML file. Could not embed {0} local image(s)."};
 let tImpl = function (key) { return I18N_FALLBACK[key] || key; };
 function t(key) {
   const args = Array.prototype.slice.call(arguments, 1);
@@ -2430,11 +2549,14 @@ class StaticSharePlugin extends Plugin {
       contextMenu: function (menu) { self.buildTopbarMenu(menu); }
     });
     this.eventBus.on("open-menu-doctree", this.onDocTreeMenu);
+    this.scheduleUpdates();
     // v1.1：不再自动弹出引导窗口。引导改为在设置面板内手动触发。
   }
 
   onunload() {
     this.eventBus.off("open-menu-doctree", this.onDocTreeMenu);
+    clearTimeout(this.updateTimer);
+    this.updater?.abort();
     if (this.progressGuard) { clearTimeout(this.progressGuard); this.progressGuard = null; }
     if (this.toast && this.toast.parentNode) this.toast.parentNode.removeChild(this.toast);
     this.toast = null;
@@ -2452,6 +2574,47 @@ class StaticSharePlugin extends Plugin {
 
   async saveState() {
     await this.saveData("state", this.state);
+  }
+
+  scheduleUpdates(delay = 10000) {
+    clearTimeout(this.updateTimer);
+    if (this.settings.autoUpdate !== true || this.installedUpdate) return;
+    this.updateTimer = setTimeout(() => {
+      this.scheduleUpdates(24 * 60 * 60 * 1000);
+      this.checkForUpdate();
+    }, delay);
+  }
+
+  async checkForUpdate(status) {
+    const report = message => {
+      if (status) status.textContent = message;
+    };
+    if (this.installedUpdate) return report(t("update.installed", this.installedUpdate));
+    if (this.updater) return this.updateTask.then(report);
+    report(t("update.checking"));
+    const controller = this.updater = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+    this.updateTask = (async () => {
+      try {
+        const update = await fetchPluginUpdate(controller.signal);
+        if (update.status) return t(update.status);
+        await installPluginUpdate(update, controller.signal);
+        this.installedUpdate = update.version;
+        clearTimeout(this.updateTimer);
+        const message = t("update.installed", update.version);
+        showMessage(message, 8000);
+        return message;
+      } catch (error) {
+        const message = t("update.failed", error.message);
+        this.log(message);
+        return message;
+      } finally {
+        clearTimeout(timeout);
+        controller.abort();
+        this.updater = null;
+      }
+    })();
+    report(await this.updateTask);
   }
 
   // ------------------------------------------------------------ 入口与菜单
@@ -3492,6 +3655,11 @@ class StaticSharePlugin extends Plugin {
       this.fieldSwitch("autoOpenBrowser", "settings.autoOpen") +
       this.fieldSwitch("notify", "settings.notify") +
       this.fieldSwitch("confirmOverwrite", "settings.confirmOverwrite") + "</section>" +
+      '<section><h3 class="ss-group">' + esc(t("update.heading", PLUGIN_VERSION)) + "</h3>" +
+      this.fieldSwitch("autoUpdate", "update.automatic") +
+      '<p class="ss-help">' + esc(t("update.hint")) + "</p>" +
+      '<button class="ss-btn" type="button" data-ss-action="update">' + esc(t("update.now")) + "</button>" +
+      '<p class="ss-help" data-update-status role="status"></p></section>' +
       "<section><h3 class=\"ss-group\">" + esc(t("settings.groupProtect")) + "</h3>" +
       this.fieldText("password", "settings.passwordDefault", s.password ? "••••" : "") +
       '<p class="ss-help">' + esc(t("settings.protectHint")) + "</p>" +
@@ -3525,7 +3693,11 @@ class StaticSharePlugin extends Plugin {
     Array.prototype.forEach.call(element.querySelectorAll("[data-ss-action]"), function (button) {
       button.onclick = function () {
         const action = button.getAttribute("data-ss-action");
-        if (action === "save") {
+        if (action === "update") {
+          button.disabled = true;
+          self.checkForUpdate(element.querySelector("[data-update-status]"))
+            .finally(() => { button.disabled = false; });
+        } else if (action === "save") {
           if (!tableWidth(draft.tableWidth)) {
             showMessage(t("settings.widthInvalid"), 4000, "error");
             element.querySelector('[data-setting="tableWidth"]').focus();
@@ -3572,6 +3744,10 @@ class StaticSharePlugin extends Plugin {
           self.settings.staticDir = String(self.settings.staticDir || "_static").replace(/[^a-zA-Z0-9_-]/g, "") || "_static";
           self.settings.linkFormat = String(self.settings.linkFormat || DEFAULT_SETTINGS.linkFormat).trim() || DEFAULT_SETTINGS.linkFormat;
           self.saveSettings().then(function () {
+            if (s.autoUpdate !== draft.autoUpdate) {
+              if (!draft.autoUpdate) self.updater?.abort();
+              self.scheduleUpdates(1000);
+            }
             showMessage(t("settings.saved"), 2500);
             dialog.destroy();
             // 页脚改了就立刻问“要不要应用到已发布页面”，避免“改了没效果”

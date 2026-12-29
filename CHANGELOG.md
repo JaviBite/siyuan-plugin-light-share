@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0
+
+- Added optional automatic updates from stable GitHub releases and a manual update button. Updates are verified before installation and take effect on reload.
+
 ## 1.7.2
 
 - Fixed editor controls appearing in exported titles and new filenames. Republishing refreshes the document title while keeping the existing link.
